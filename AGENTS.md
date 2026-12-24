@@ -5,6 +5,15 @@
 `D:\JM\JMComic-Crawler-Python` 混用；涉及本项目的修改、验证、提交和对话总结都
 必须在本仓库完成。
 
+## 项目目录分工
+
+- `D:\JM\JM-Aimlabs-Android`：JM-Aimlabs Android 的正式项目；正式功能、文档、
+  首页展示、构建与发布均以本目录和 `wiehwj/JM-Aimlabs-Android` 为准。
+- `D:\JM\JMComic-Crawler-Python`：测试、实验和 Agent AI 沟通目录，不是 Android
+  正式项目，也不是正式发版目录。
+- 除非用户明确要求，不得把正式项目任务写入沟通目录，也不得用沟通目录中的测试
+  产物替代本仓库的正式修改。
+
 ## 强制协作规则
 
 1. **每轮更新对话总结。** 对话结束前，把用户的新要求、已确认决策、实际修改、
@@ -78,3 +87,12 @@ node --check android/app/src/main/assets/app.js
   未提交技术说明未被触碰。本项目结构文档与对话日志只保留在
   `JM-Aimlabs-Android`。
 - 未完成事项：无。
+
+### 2026-12-24：确认正式项目与测试沟通目录
+
+- 用户明确确认：本目录 `D:\JM\JM-Aimlabs-Android` 是项目的正式版；
+  `D:\JM\JMComic-Crawler-Python` 是测试和与 Agent AI 沟通的地方。
+- 已在本文件顶部新增“项目目录分工”，明确本仓库承担正式功能、文档、首页、
+  构建和发布，测试沟通目录不能作为正式项目替代。
+- 本轮只更新协作说明；没有修改应用代码，也没有触碰未跟踪的 `preview/`。
+- 提交：本条总结单独提交并推送到 `origin/main`。
