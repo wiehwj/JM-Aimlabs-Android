@@ -22,7 +22,7 @@ https://chaquo.com/pypi-13.1/chaquopy-freetype/chaquopy_freetype-2.9.1-2-py3-non
 https://chaquo.com/pypi-13.1/chaquopy-libjpeg/chaquopy_libjpeg-1.5.3-1-py3-none-android_21_x86_64.whl#sha256=0ae61fe258eb17a34e66fb6b1c233eb6c5e6a8854e0900a1806422e9f5625a86
 # chaquopy-libyaml==0.2.5
 https://chaquo.com/pypi-13.1/chaquopy-libyaml/chaquopy_libyaml-0.2.5-0-py3-none-android_24_x86_64.whl#sha256=752dc7ffa8337196a053d5a58a74c66a9f8b3cfe1afee122b97b5be7762b8a5d
-# pillow==11.0.0
+# pillow==13.0.0
 https://chaquo.com/pypi-13.1/pillow/pillow-11.0.0-0-cp311-cp311-android_24_x86_64.whl#sha256=a27bfaa69ac5f1a0b583324696c9753ffabeeaa1047d3c8f2fb5e329c2b0beff
 # pycryptodome==3.21.0
 https://chaquo.com/pypi-13.1/pycryptodome/pycryptodome-3.21.0-0-cp311-cp311-android_24_x86_64.whl#sha256=cf43fcdfe1166f90222780406da1bce374218b576b5c3dc6e4573fa501520201
