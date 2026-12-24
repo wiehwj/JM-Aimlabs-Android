@@ -106,6 +106,21 @@ WebView，业务内核使用 Chaquopy Python，并基于
 当前版本面向 **Android 7.0+、arm64**。APK 已包含运行所需依赖，不需要另行安装
 Python、Java 或 Android SDK。
 
+## 项目结构
+
+```text
+JM-Aimlabs-Android/
+├── android/       Android 工程、Kotlin 壳、WebView UI、Python 桥接和构建入口
+├── core/          搜索、阅读、账号、书架、推荐与下载的共享业务内核
+├── tests/         Python 回归测试与 Edge / Android 冒烟脚本
+├── tools/         Android wheel 与依赖锁定生成工具
+├── docs/          项目结构说明、仓库横幅和界面截图
+└── .github/       GitHub Actions 持续集成
+```
+
+完整说明见 [项目结构说明](docs/PROJECT_STRUCTURE.md)，包括各目录职责、Android
+调用链、常见修改位置，以及源码与构建产物的边界。
+
 ## 项目来源与致谢
 
 本项目基于 [hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)
