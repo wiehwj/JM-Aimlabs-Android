@@ -35,54 +35,22 @@ JM-Aimlabs 是一个 Android 阅读、收藏与下载客户端，采用 Kotlin +
 - 启动密码、恢复密钥、Android Keystore 会话存储、CSP、WebView 入口白名单和
   离线依赖哈希锁定。
 
-## 构建
+## 安装使用
 
-仓库不提交签名密钥、APK、构建缓存或本机工具链。
+普通用户无需下载源码、安装开发工具或自行构建：
 
-1. 准备一个新的 Android release keystore，放在仓库目录之外。
-2. 复制 `android/signing/local.properties.example` 为被忽略的
-   `android/signing/local.properties`，填写 keystore 绝对路径、口令和 alias。
-3. 在 Windows PowerShell 中执行：
+1. 在 Android 设备上打开
+   [GitHub Releases](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)。
+2. 在最新版本的 Assets 中点击 APK 下载。
+3. 打开下载好的 APK，按系统提示允许“安装未知应用”并完成安装。
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File android\build_apk.ps1 -Abi arm64
-```
+APK 已包含运行所需的 Python、Kotlin、WebView 界面和全部依赖。当前版本要求
+Android 7.0+，支持 arm64 设备。
 
-构建脚本会下载并校验固定版本的 JDK、Android 工具、Gradle 和 Python 运行时，
-然后执行 release 构建。ARM64 产物位于：
+## 开发者
 
-```text
-android/app/build/outputs/apk/release/app-release.apk
-```
-
-模拟器可改用 `-Abi x86_64`。CI 或保护分支构建应使用以下环境变量代替本地文件：
-
-- `JM_ANDROID_SIGNING_STORE`
-- `JM_ANDROID_SIGNING_STORE_PASSWORD`
-- `JM_ANDROID_SIGNING_KEY_ALIAS`
-- `JM_ANDROID_SIGNING_KEY_PASSWORD`
-
-## 验证
-
-```powershell
-python -m pip install -r requirements-ci.txt
-python -m unittest discover -s tests -p "test_*.py" -v
-node --check android/app/src/main/assets/app.js
-```
-
-`tests/edge_*_smoke.mjs` 使用本机 Microsoft Edge 的 DevTools 协议做界面交互和
-响应式布局检查；Windows CI 可运行源码测试和 JavaScript 语法检查。
-
-## 项目结构
-
-```text
-android/      Android 工程、Kotlin 壳、WebView UI、Python 桥接和依赖锁
-core/         与平台无关的阅读、账号、书架、推荐和下载业务内核
-tests/        Python 回归与 Edge 交互烟测
-tools/        Android wheel 与依赖锁生成工具
-```
-
-更详细的 Android 架构、协议与排错说明见 [android/README.md](android/README.md)。
+从源码构建和运行测试的方法见 [DEVELOPING.md](DEVELOPING.md)。更详细的 Android
+架构、协议与排错说明见 [android/README.md](android/README.md)。
 
 ## 隐私与安全
 
@@ -95,6 +63,6 @@ tools/        Android wheel 与依赖锁生成工具
 
 ## 许可
 
-本项目代码采用 [MIT License](LICENSE)。随项目构建的第三方组件和 Android
+本项目代码采用 [MIT License](LICENSE)。随项目分发的第三方组件和 Android
 wheel 保留各自许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 以及 APK 内的 `licenses/` 与 Python `dist-info` 文件。
