@@ -26,3 +26,13 @@ Private signing material is never committed. Public builds are produced with a
 release-only keystore stored outside the repository and backed up in encrypted
 storage. Dependencies and downloaded build tools are pinned by version and
 SHA-256.
+
+## Android native-wheel constraints
+
+Several Python packages must come from Chaquopy's Android wheel repository.
+Its `pypi-13.1` index currently supplies only older native builds for Pillow,
+PyCryptodome and PyYAML. Dependabot advisories against those PyPI release
+numbers are reviewed, but upgrading only the requirement comment does not
+upgrade the APK. Compatible updates require a newly published Android wheel or
+a separately built and reviewed wheel; the project does not silently replace
+the pinned artifact URL.
