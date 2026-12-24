@@ -37,8 +37,6 @@ JM-Aimlabs 是一个 Android 阅读、收藏与下载客户端，采用 Kotlin +
 
 ## 安装使用
 
-普通用户无需下载源码、安装开发工具或自行构建：
-
 1. 在 Android 设备上打开
    [GitHub Releases](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)。
 2. 在最新版本的 Assets 中点击 APK 下载。
