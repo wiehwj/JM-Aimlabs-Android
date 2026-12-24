@@ -1,12 +1,27 @@
 # JM-Aimlabs for Android
 
-JM-Aimlabs 是一个独立的 Android 阅读、收藏与下载客户端，采用 Kotlin + WebView
-界面、Chaquopy Python 业务内核和 jmcomic 同步客户端。本仓库只维护 Android
-版本，不包含 Windows/桌面客户端或成品。
+[![Latest Android release](https://img.shields.io/github/v/release/wiehwj/JM-Aimlabs-Android?label=Android%20APK)](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)
+
+**[前往 GitHub Releases 直接下载最新 Android APK](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)**
+
+> Releases 仅提供 Android APK，不提供 Windows 或桌面版本。
+
+JM-Aimlabs 是一个 Android 阅读、收藏与下载客户端，采用 Kotlin + WebView
+界面、Chaquopy Python 业务内核和 jmcomic 同步客户端。
 
 > 18+ / 内容声明：本项目不附带、托管或分发任何漫画内容。使用时必须遵守所在地
 > 法律、版权要求及目标网站服务条款。项目仅供个人学习和技术研究，不得用于传播
 > 违法或侵权内容。
+
+## 项目来源与致谢
+
+本项目的业务能力基于 [hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)
+及其中的 `jmcomic` 项目，并使用了该项目的 MIT 许可代码。原项目仓库：
+
+<https://github.com/hect0x7/JMComic-Crawler-Python>
+
+本仓库是在原项目基础上维护的 Android 适配版本，并非原项目的官方 Android
+客户端。感谢 `hect0x7` 及原项目贡献者。
 
 ## 功能
 
