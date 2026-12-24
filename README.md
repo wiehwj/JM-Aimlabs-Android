@@ -18,12 +18,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest">
-    <img alt="下载最新 APK" src="https://img.shields.io/badge/下载最新_APK-8FCAAE?style=for-the-badge&logo=android&logoColor=10231A">
-  </a>
-  <a href="https://github.com/hect0x7/JMComic-Crawler-Python">
-    <img alt="上游项目" src="https://img.shields.io/badge/上游项目-JMComic--Crawler--Python-30363D?style=for-the-badge&logo=github">
-  </a>
+  <a href="https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest"><img alt="下载最新 APK" src="https://img.shields.io/badge/下载最新_APK-8FCAAE?style=for-the-badge&logo=android&logoColor=10231A"></a>
+  <a href="https://github.com/hect0x7/JMComic-Crawler-Python"><img alt="上游项目" src="https://img.shields.io/badge/上游项目-JMComic--Crawler--Python-30363D?style=for-the-badge&logo=github"></a>
 </p>
 
 > [!IMPORTANT]
@@ -44,31 +40,31 @@ WebView，业务内核使用 Chaquopy Python，并基于
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🔎 发现与精准筛选</h3>
+      <strong>🔎 发现与精准筛选</strong><br>
       热门榜单、每周推荐、标签、作者、分类、年份与月份筛选，快速找到想读的内容。
     </td>
     <td width="50%" valign="top">
-      <h3>⬇️ 整本下载与本地保存</h3>
+      <strong>⬇️ 整本下载与本地保存</strong><br>
       支持整本、批量与单章任务，保留进度和失败续传；保存后无需联网即可阅读。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>📚 书架与阅读进度</h3>
+      <strong>📚 书架与阅读进度</strong><br>
       本地书架、收藏和历史记录集中管理，重新打开时继续上次阅读位置。
     </td>
     <td width="50%" valign="top">
-      <h3>📦 多种保存格式</h3>
+      <strong>📦 多种保存格式</strong><br>
       图片文件夹、PDF、ZIP、长图或组合导出，支持中文简繁转换。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>☁️ 云端账号与同步</h3>
+      <strong>☁️ 云端账号与同步</strong><br>
       云收藏夹、云历史、追更、收藏标签、签到日历以及点赞与评论互动。
     </td>
     <td width="50%" valign="top">
-      <h3>🛡️ 隐私与本地保护</h3>
+      <strong>🛡️ 隐私与本地保护</strong><br>
       Android Keystore 会话加密、启动密码、恢复密钥与受限 WebView 文件访问。
     </td>
   </tr>
