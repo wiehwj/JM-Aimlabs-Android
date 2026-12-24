@@ -72,5 +72,9 @@ node --check android/app/src/main/assets/app.js
   构建。
 - 提交：`1cac95b`（`docs: add Android project structure guide to homepage`）；
   本文件的建立和本条总结单独提交。
-- 未完成：需要撤销误提交到 `D:\JM\JMComic-Crawler-Python` 的本任务改动，避免
-  错误项目继续保留这批文档。
+- 误提交清理：已在 `D:\JM\JMComic-Crawler-Python` 使用普通 revert 撤销
+  `b7962d6`、`0ade36b`、`119facc` 三个提交，对应回退提交为 `c14f688`、
+  `65175c0`、`750a659`；随后以 `5f86a36` 记录本次纠正并推送。该仓库内另一份
+  未提交技术说明未被触碰。本项目结构文档与对话日志只保留在
+  `JM-Aimlabs-Android`。
+- 未完成事项：无。
