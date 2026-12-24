@@ -1,66 +1,135 @@
-# JM-Aimlabs for Android
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="JM-Aimlabs for Android" width="100%">
+</p>
 
-[![Latest Android release](https://img.shields.io/github/v/release/wiehwj/JM-Aimlabs-Android?label=Android%20APK)](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)
+<p align="center">
+  <img alt="Android 7.0+" src="https://img.shields.io/badge/Android-7.0%2B-8FCAAE?style=flat-square&logo=android&logoColor=white">
+  <img alt="arm64" src="https://img.shields.io/badge/ABI-arm64-173326?style=flat-square">
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-WebView-7C3AED?style=flat-square&logo=kotlin&logoColor=white">
+  <img alt="Python" src="https://img.shields.io/badge/Python-Chaquopy-3776AB?style=flat-square&logo=python&logoColor=white">
+  <img alt="License" src="https://img.shields.io/github/license/wiehwj/JM-Aimlabs-Android?style=flat-square&color=8FCAAE">
+</p>
 
-**[前往 GitHub Releases 直接下载最新 Android APK](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)**
+<h1 align="center">JM-Aimlabs for Android</h1>
 
-> Releases 仅提供 Android APK，不提供 Windows 或桌面版本。
+<p align="center">
+  发现、阅读、收藏与本地保存，一处完成。<br>
+  为 Android 打造的深色漫画阅读与下载客户端。
+</p>
 
-JM-Aimlabs 是一个 Android 阅读、收藏与下载客户端，采用 Kotlin + WebView
-界面、Chaquopy Python 业务内核和 jmcomic 同步客户端。
+<p align="center">
+  <a href="https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest">
+    <img alt="下载最新 APK" src="https://img.shields.io/badge/下载最新_APK-8FCAAE?style=for-the-badge&logo=android&logoColor=10231A">
+  </a>
+  <a href="https://github.com/hect0x7/JMComic-Crawler-Python">
+    <img alt="上游项目" src="https://img.shields.io/badge/上游项目-JMComic--Crawler--Python-30363D?style=for-the-badge&logo=github">
+  </a>
+</p>
 
-> 18+ / 内容声明：本项目不附带、托管或分发任何漫画内容。使用时必须遵守所在地
-> 法律、版权要求及目标网站服务条款。项目仅供个人学习和技术研究，不得用于传播
-> 违法或侵权内容。
+> [!IMPORTANT]
+> 在 [GitHub Releases](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)
+> 下载 Android APK 后即可安装使用。本仓库的 Releases 仅提供 Android APK。
+
+JM-Aimlabs 是一款 Android 漫画阅读、收藏与本地保存客户端。界面采用 Kotlin +
+WebView，业务内核使用 Chaquopy Python，并基于
+[JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)
+的 `jmcomic` 实现。
+
+> [!WARNING]
+> 本项目不附带、托管或分发任何漫画内容。使用时必须遵守所在地法律、版权要求及
+> 目标网站服务条款。项目仅供个人学习和技术研究，不得用于传播违法或侵权内容。
+
+## 核心体验
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔎 发现与精准筛选</h3>
+      热门榜单、每周推荐、标签、作者、分类、年份与月份筛选，快速找到想读的内容。
+    </td>
+    <td width="50%" valign="top">
+      <h3>⬇️ 整本下载与本地保存</h3>
+      支持整本、批量与单章任务，保留进度和失败续传；保存后无需联网即可阅读。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📚 书架与阅读进度</h3>
+      本地书架、收藏和历史记录集中管理，重新打开时继续上次阅读位置。
+    </td>
+    <td width="50%" valign="top">
+      <h3>📦 多种保存格式</h3>
+      图片文件夹、PDF、ZIP、长图或组合导出，支持中文简繁转换。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>☁️ 云端账号与同步</h3>
+      云收藏夹、云历史、追更、收藏标签、签到日历以及点赞与评论互动。
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡️ 隐私与本地保护</h3>
+      Android Keystore 会话加密、启动密码、恢复密钥与受限 WebView 文件访问。
+    </td>
+  </tr>
+</table>
+
+## 界面预览
+
+<p align="center">
+  <sub>以下截图使用测试数据，真实运行效果以发布 APK 为准。</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshots/home.png" width="210" alt="首页"><br>
+      <sub><b>首页与快捷入口</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshots/download.png" width="210" alt="下载任务"><br>
+      <sub><b>整本与批量任务</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshots/comments.png" width="210" alt="评论面板"><br>
+      <sub><b>评论区与互动</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/assets/screenshots/settings.png" width="210" alt="下载设置"><br>
+      <sub><b>下载与账号设置</b></sub>
+    </td>
+  </tr>
+</table>
+
+## 下载与安装
+
+1. 在 Android 设备打开 [GitHub Releases](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)。
+2. 在最新版本的 **Assets** 中下载 APK。
+3. 按系统提示允许安装未知应用并完成安装。
+
+当前版本面向 **Android 7.0+、arm64**。APK 已包含运行所需依赖，不需要另行安装
+Python、Java 或 Android SDK。
 
 ## 项目来源与致谢
 
-本项目的业务能力基于 [hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)
-及其中的 `jmcomic` 项目，并使用了该项目的 MIT 许可代码。原项目仓库：
-
-<https://github.com/hect0x7/JMComic-Crawler-Python>
+本项目基于 [hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)
+及其中的 `jmcomic` 项目，并使用了该项目的 MIT 许可代码。
 
 本仓库是在原项目基础上维护的 Android 适配版本，并非原项目的官方 Android
 客户端。感谢 `hect0x7` 及原项目贡献者。
 
-## 功能
-
-- 发现页、最新更新、每周必看、每周连载、官方热门标签和完整搜索筛选。
-- 日/周/月榜、本子详情、相关推荐、在线阅读与章节缓存。
-- 整本/批量/单章下载、图片级进度、取消、失败继续和进程中断后的任务恢复。
-- 图片文件夹、PDF、ZIP、长图和 PDF+ZIP 保存格式，支持中文简繁转换。
-- 本地书架、收藏、观看历史和阅读进度；支持旧版 Android 数据迁移。
-- 云端账号登录、个人资料、签到日历与补签、云收藏夹、云历史、追更、收藏标签、
-  点赞以及发表/回复/删除评论。
-- 启动密码、恢复密钥、Android Keystore 会话存储、CSP、WebView 入口白名单和
-  离线依赖哈希锁定。
-
-## 安装使用
-
-1. 在 Android 设备上打开
-   [GitHub Releases](https://github.com/wiehwj/JM-Aimlabs-Android/releases/latest)。
-2. 在最新版本的 Assets 中点击 APK 下载。
-3. 打开下载好的 APK，按系统提示允许“安装未知应用”并完成安装。
-
-APK 已包含运行所需的 Python、Kotlin、WebView 界面和全部依赖。当前版本要求
-Android 7.0+，支持 arm64 设备。
-
-## 开发者
-
-从源码构建和运行测试的方法见 [DEVELOPING.md](DEVELOPING.md)。更详细的 Android
-架构、协议与排错说明见 [android/README.md](android/README.md)。
-
 ## 隐私与安全
 
 - 应用不包含统计、广告或第三方遥测 SDK。
-- 登录会话由 Android Keystore 保护的 AES-GCM 存储；密码、Cookie 和 JWT
-  不会写入普通配置或活动日志。
-- 下载根目录固定在应用专属目录；文件删除和本地资源访问均做 canonical path
-  校验。
-- 报告安全问题请使用 GitHub 私密漏洞报告，详见 [SECURITY.md](SECURITY.md)。
+- 登录会话由 Android Keystore 保护的 AES-GCM 存储。
+- 密码、Cookie 和 JWT 不会写入普通配置或活动日志。
+- 文件删除和本地资源访问均做 canonical path 校验。
+- 安全问题请通过 GitHub 私密漏洞报告提交，详见 [SECURITY.md](SECURITY.md)。
 
-## 许可
+## 开发与许可
 
-本项目代码采用 [MIT License](LICENSE)。随项目分发的第三方组件和 Android
-wheel 保留各自许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-以及 APK 内的 `licenses/` 与 Python `dist-info` 文件。
+源码构建和测试见 [DEVELOPING.md](DEVELOPING.md)，Android 架构说明见
+[android/README.md](android/README.md)。
+
+项目代码采用 [MIT License](LICENSE)。第三方组件许可见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
