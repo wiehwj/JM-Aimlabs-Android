@@ -1,0 +1,1311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://jmcomic.local; connect-src 'self' https://jmcomic.local; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#0D1210">
+    <title>JM-Aimlabs</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main class="screen">
+
+    <!-- ================= ⓪ 首页推荐 ================= -->
+    <section id="page-home" class="page">
+        <header class="page-head">
+            <h1 class="page-title">首页</h1>
+        </header>
+        <button id="btn-home-refresh" class="home-head-icon home-refresh-btn"
+                type="button" aria-label="刷新" title="刷新">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0-2.35 5.65M20 4v7h-7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+        </button>
+        <div class="page-scroll">
+            <nav id="home-quick" class="quick-grid" aria-label="常用">
+                <button id="btn-home-oracle" class="quick-tile" type="button"
+                        data-key="oracle" aria-label="本子之神" title="本子之神">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="10.2" r="6.1" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 17.4h13M8.2 20h7.6M9.2 16.3c.8.8 1.7 1.2 2.8 1.2s2-.4 2.8-1.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.3 9.9c1.8-2.9 4.7-4.4 7.5-5.1M12 6.8l.7 1.7 1.8.6-1.8.6-.7 1.7-.7-1.7-1.8-.6 1.8-.6.7-1.7Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button class="quick-tile" type="button" data-key="download" aria-label="下载">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v10.2M7.8 9.8 12 14l4.2-4.2M4 20h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button class="quick-tile" type="button" data-key="library" aria-label="书架">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 4h4v16H4zM10 6h4v14h-4zM16 5l4 1-2.5 14-4-1z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button class="quick-tile" type="button" data-key="ranking" aria-label="排行">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16M7 20v-9M12 20V4M17 20v-12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </button>
+            <button class="quick-tile" type="button" data-key="all" aria-label="全部">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/></svg>
+            </button>
+            </nav>
+            <div id="home-body">
+                <div id="home-loading" class="home-loading" role="status"
+                     aria-live="polite">正在加载每日推荐…</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ================= 发现推荐流 ================= -->
+    <section id="page-feed" class="page hidden">
+        <header class="page-head">
+            <h1 class="page-title">发现</h1>
+            <div class="head-actions">
+                <button id="btn-feed-history" class="btn small soft">观看记录</button>
+                <button id="btn-feed-refresh" class="btn small ghost">换一批</button>
+                <button id="btn-feed-download" class="btn small soft hidden" disabled>下载本页</button>
+            </div>
+        </header>
+        <div class="seg-wrap feed-tabs-wrap">
+            <div class="seg" id="feed-tabs" role="tablist" aria-label="发现内容">
+                <button class="seg-btn active" type="button" role="tab"
+                        aria-selected="true" data-feed-tab="feed">推荐</button>
+                <button class="seg-btn" type="button" role="tab"
+                        aria-selected="false" data-feed-tab="latest">最新</button>
+                <button class="seg-btn" type="button" role="tab"
+                        aria-selected="false" data-feed-tab="week">每周必看</button>
+                <button class="seg-btn" type="button" role="tab"
+                        aria-selected="false" data-feed-tab="serial">连载</button>
+            </div>
+        </div>
+        <div id="feed-pane-feed" class="feed-pane">
+            <div class="feed-stage-shell">
+                <div id="feed-stage" class="feed-stage" aria-label="推荐内容">
+                    <div id="feed-inner" class="feed-inner">
+                        <div class="feed-state">
+                            <div class="feed-state-title">正在准备发现内容…</div>
+                            <div class="feed-state-copy">推荐只会根据这台设备上的收藏、兴趣与观看记录生成。</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="feed-hint" class="feed-hint hidden" aria-hidden="true">
+                    上滑换一本 · 点「查看本子」进详情
+                </div>
+            </div>
+        </div>
+        <div id="feed-pane-latest" class="feed-pane hidden">
+            <div class="page-scroll">
+                <div id="latest-info" class="info-line">最新更新 · 按时间倒序</div>
+                <div id="latest-list" class="list">
+                    <div class="empty">切换到“最新”后加载最新更新</div>
+                </div>
+            </div>
+            <footer class="page-foot">
+                <button id="btn-latest-prev" class="btn ghost" disabled>上一页</button>
+                <span id="latest-page-ind" class="page-ind">第 1 页</span>
+                <button id="btn-latest-next" class="btn ghost" disabled>下一页</button>
+            </footer>
+        </div>
+        <div id="feed-pane-week" class="feed-pane hidden">
+            <div class="discovery-filter-bar">
+                <div class="field">
+                    <label for="week-category">期数</label>
+                    <select id="week-category" disabled>
+                        <option value="">正在加载期数…</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="week-type">类型</label>
+                    <select id="week-type" disabled>
+                        <option value="manga">日漫</option>
+                    </select>
+                </div>
+            </div>
+            <div class="page-scroll">
+                <div id="week-info" class="info-line">切换到“每周必看”后加载目录</div>
+                <div id="week-list" class="list">
+                    <div class="empty">正在准备每周必看目录…</div>
+                </div>
+            </div>
+            <footer class="page-foot">
+                <button id="btn-week-prev" class="btn ghost" disabled>上一页</button>
+                <span id="week-page-ind" class="page-ind">第 1 页</span>
+                <button id="btn-week-next" class="btn ghost" disabled>下一页</button>
+            </footer>
+        </div>
+        <div id="feed-pane-serial" class="feed-pane hidden">
+            <div class="discovery-filter-bar">
+                <div class="field">
+                    <label for="serial-date">更新日</label>
+                    <select id="serial-date">
+                        <option value="0">已完结</option>
+                        <option value="1">周一</option>
+                        <option value="2">周二</option>
+                        <option value="3">周三</option>
+                        <option value="4">周四</option>
+                        <option value="5">周五</option>
+                        <option value="6">周六</option>
+                        <option value="7">周日</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="serial-type">类型</label>
+                    <select id="serial-type">
+                        <option value="all">全部</option>
+                        <option value="manga">日漫</option>
+                        <option value="hanman">韩漫</option>
+                    </select>
+                </div>
+            </div>
+            <div class="page-scroll">
+                <div id="serial-info" class="info-line">每周连载更新</div>
+                <div id="serial-list" class="list">
+                    <div class="empty">切换到“连载”后加载每周更新</div>
+                </div>
+            </div>
+            <footer class="page-foot">
+                <button id="btn-serial-prev" class="btn ghost" disabled>上一页</button>
+                <span id="serial-page-ind" class="page-ind">第 1 页</span>
+                <button id="btn-serial-next" class="btn ghost" disabled>下一页</button>
+            </footer>
+        </div>
+    </section>
+
+    <!-- ================= ① 下载本子 ================= -->
+    <section id="page-download" class="page hidden">
+        <header class="page-head">
+            <h1 class="page-title">下载本子</h1>
+            <span id="status" class="status-pill info">初始化中</span>
+        </header>
+        <div id="banner" class="banner"></div>
+        <div class="page-scroll">
+            <div class="well download-compose">
+                <h2 class="well-title">新建下载</h2>
+                <div class="seg download-mode" role="tablist" aria-label="下载模式">
+                    <button id="dl-mode-single" class="seg-btn active" type="button"
+                            role="tab" aria-selected="true">单本</button>
+                    <button id="dl-mode-batch" class="seg-btn" type="button"
+                            role="tab" aria-selected="false">批量</button>
+                </div>
+                <div id="dl-pane-single" class="download-pane">
+                    <div class="field">
+                        <label for="single-id">本子 ID（车号）</label>
+                        <input id="single-id" type="text" inputmode="numeric"
+                               placeholder="例如：123456" autocomplete="off">
+                        <p class="hint">支持 123456、JM123456 或任意含数字的文本</p>
+                    </div>
+                </div>
+                <div id="dl-pane-batch" class="download-pane hidden">
+                    <div class="field">
+                        <label for="batch-ids">批量 ID</label>
+                        <textarea id="batch-ids"
+                                  placeholder="# 以 # 开头的行会被忽略&#10;123456&#10;789012"></textarea>
+                    </div>
+                    <div class="row download-pane-tools">
+                        <button id="btn-clear-batch" class="btn ghost small" type="button">清空</button>
+                    </div>
+                </div>
+                <div class="download-ring-wrap">
+                    <div class="c-download-ring" data-comp="download-ring">
+                        <button class="dr-btn" id="btn-download-ring" type="button" aria-label="下载">
+                            <svg class="dr-ring" viewBox="0 0 76 76" aria-hidden="true">
+                                <circle class="dr-track" cx="38" cy="38" r="31"/>
+                                <circle class="dr-prog" cx="38" cy="38" r="31"/>
+                            </svg>
+                            <span class="dr-ico" aria-hidden="true">
+                                <svg viewBox="0 0 24 24">
+                                    <g class="dr-arrow"><path d="M12 4.5v10.5"/><path d="M7.8 11.4 12 15.6l4.2-4.2"/></g>
+                                    <path class="dr-tray" d="M5.5 18.8h13"/>
+                                </svg>
+                                <svg class="dr-check" viewBox="0 0 24 24"><path d="M5.2 12.6 9.8 17.2 18.8 7.6"/></svg>
+                            </span>
+                            <span class="dr-txt">下载</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="download-resume-status"
+                     class="download-resume-status hidden" role="status"
+                     aria-live="polite">
+                    <span class="download-resume-dot" aria-hidden="true"></span>
+                    <span id="download-resume-text">已恢复上次下载任务</span>
+                    <span class="download-resume-tip">点击圆环可取消</span>
+                </div>
+            </div>
+
+        </div>
+    </section>
+
+    <!-- ================= ② 搜索（发现页 + 结果页） ================= -->
+    <section id="page-search" class="page hidden">
+        <header class="page-head">
+            <h1 class="page-title">搜索</h1>
+            <button id="btn-dl-page-search" class="btn small soft hidden" disabled>下载本页</button>
+        </header>
+        <div class="search-head">
+            <div class="search-bar">
+                <svg class="search-bar-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle cx="10.5" cy="10.5" r="6.3" stroke="currentColor" stroke-width="1.7"/>
+                    <path d="m15.2 15.2 4.3 4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                </svg>
+                <input id="search-query" type="search"
+                       placeholder="搜索本子、作者、标签…" autocomplete="off">
+                <button id="btn-search" class="btn primary">搜索</button>
+            </div>
+            <div id="search-types" class="chip-row search-types" role="tablist"
+                 aria-label="搜索类型">
+                <button type="button" class="chip active" data-type="site">综合</button>
+                <button type="button" class="chip" data-type="tag">标签</button>
+                <button type="button" class="chip" data-type="author">作者</button>
+                <button type="button" class="chip" data-type="ai">AI</button>
+            </div>
+        </div>
+        <div class="page-scroll">
+            <div id="search-discover" class="discover">
+                <section id="discover-recent-block" class="discover-block hidden">
+                    <div class="home-head">
+                        <h2 class="home-title">最近搜索</h2>
+                        <button id="btn-clear-recent" class="btn small ghost">清空</button>
+                    </div>
+                    <div id="discover-recent" class="chip-row"></div>
+                </section>
+                <section class="discover-block">
+                    <div class="home-head">
+                        <h2 class="home-title">热门标签</h2>
+                        <div class="discover-actions">
+                            <span class="discover-note">官方标签</span>
+                            <button id="btn-hot-refresh" class="btn small ghost">刷新</button>
+                        </div>
+                    </div>
+                    <div id="discover-hot" class="hot-list">
+                        <div class="empty">正在加载热门标签…</div>
+                    </div>
+                </section>
+                <section class="discover-block">
+                    <div class="home-head">
+                        <h2 class="home-title">大家都在看</h2>
+                        <button id="btn-discover-refresh" class="btn small ghost">刷新</button>
+                    </div>
+                    <div id="discover-items" class="list">
+                        <div class="empty">正在加载推荐…</div>
+                    </div>
+                </section>
+            </div>
+
+            <div id="search-filters" class="search-filters hidden">
+                <div id="search-orders" class="chip-row filter-scroll">
+                    <button type="button" class="chip active"
+                            data-order="mr" data-time="a">综合</button>
+                    <button type="button" class="chip"
+                            data-order="old" data-time="a">最旧</button>
+                    <button type="button" class="chip"
+                            data-order="tf" data-time="a">最火</button>
+                    <button type="button" class="chip"
+                            data-order="tf" data-time="w">本周最火</button>
+                    <button type="button" class="chip"
+                            data-order="mv" data-time="a">最多浏览</button>
+                    <button type="button" class="chip"
+                            data-order="mv" data-time="m">本月热门</button>
+                    <button type="button" class="chip"
+                            data-order="mp" data-time="a">图片最多</button>
+                    <button type="button" class="chip"
+                            data-order="md" data-time="a">评论最多</button>
+                    <button type="button" class="chip"
+                            data-order="tr" data-time="a">评分最高</button>
+                </div>
+                <div class="search-filter-grid">
+                    <div class="field">
+                        <label for="search-category">分类</label>
+                        <select id="search-category">
+                            <option value="0">全部分类</option>
+                            <option value="doujin">同人</option>
+                            <option value="single">单本</option>
+                            <option value="short">短篇</option>
+                            <option value="hanman">韩漫</option>
+                            <option value="meiman">美漫</option>
+                            <option value="another_cosplay">Cosplay</option>
+                            <option value="3D">3D</option>
+                            <option value="another">其他</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="search-subcategory">副分类</label>
+                        <select id="search-subcategory">
+                            <option value="">全部副分类</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="search-year">年份</label>
+                        <select id="search-year">
+                            <option value="">全部年份</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="search-month">月份</label>
+                        <select id="search-month" disabled>
+                            <option value="">全部月份</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <div id="search-info" class="info-line hidden">输入关键词后点击搜索</div>
+            <div id="result-list" class="list hidden"></div>
+        </div>
+        <footer id="search-foot" class="page-foot hidden">
+            <button id="btn-prev" class="btn ghost">上一页</button>
+            <span id="search-page-ind" class="page-ind">第 1 页</span>
+            <button id="btn-next" class="btn ghost">下一页</button>
+        </footer>
+    </section>
+
+    <!-- ================= ③ 排行榜 ================= -->
+    <section id="page-ranking" class="page hidden">
+        <header class="page-head">
+            <h1 class="page-title">排行榜</h1>
+            <button id="btn-ranking-download" class="btn small soft" disabled>下载本页</button>
+        </header>
+        <div class="seg-wrap">
+            <div class="seg" id="ranking-kinds">
+                <button class="seg-btn" data-kind="day">日榜</button>
+                <button class="seg-btn" data-kind="week">周榜</button>
+                <button class="seg-btn active" data-kind="month">月榜</button>
+            </div>
+            <select id="ranking-category" class="seg-select">
+                <option value="0">全部</option>
+                <option value="doujin">同人</option>
+                <option value="single">单本</option>
+                <option value="short">短篇</option>
+                <option value="hanman">韩漫</option>
+                <option value="meiman">美漫</option>
+                <option value="doujin_cosplay">Cosplay</option>
+                <option value="3D">3D</option>
+                <option value="another">其他</option>
+            </select>
+        </div>
+        <div class="page-scroll">
+            <div id="ranking-info" class="info-line">切换到排行榜会自动加载月榜</div>
+            <div id="ranking-list" class="list">
+                <div class="empty">暂无榜单数据</div>
+            </div>
+        </div>
+        <footer class="page-foot">
+            <button id="btn-ranking-prev" class="btn ghost" disabled>上一页</button>
+            <span id="ranking-page-ind" class="page-ind">第 1 页</span>
+            <button id="btn-ranking-next" class="btn ghost" disabled>下一页</button>
+        </footer>
+    </section>
+
+    <!-- ================= ④ 本子详情 ================= -->
+    <section id="page-detail" class="page hidden">
+        <header class="page-head">
+            <div class="head-left">
+                <button id="btn-detail-back" class="btn small ghost" aria-label="返回">← 返回</button>
+                <h1 class="page-title">本子详情</h1>
+            </div>
+            <button id="btn-detail-more" class="btn small ghost detail-more-btn"
+                    type="button" aria-haspopup="dialog"
+                    aria-controls="detail-more-sheet" aria-expanded="false"
+                    aria-label="更多操作" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="5" cy="12" r="1.5" fill="currentColor"/>
+                    <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+                    <circle cx="19" cy="12" r="1.5" fill="currentColor"/>
+                </svg>
+            </button>
+        </header>
+        <div class="page-scroll">
+            <div class="well detail-card">
+                <div class="detail-top">
+                    <div id="detail-cover-wrap" class="detail-cover-wrap hidden">
+                        <img id="detail-cover" data-cover-aid="" alt="封面">
+                    </div>
+                    <div class="detail-top-main">
+                        <h2 id="detail-title" class="detail-title">正在加载本子信息…</h2>
+                        <div id="detail-meta" class="detail-meta"></div>
+                    </div>
+                </div>
+                <div class="detail-main-actions">
+                    <button id="btn-detail-online" class="btn primary detail-read-btn"
+                            disabled>在线阅读</button>
+                    <div class="detail-quick-actions" role="group"
+                         aria-label="本子核心互动">
+                        <button id="btn-detail-cloud-like"
+                                class="detail-circle-btn detail-like-btn"
+                                type="button" aria-pressed="false"
+                                aria-label="点赞" title="点赞" disabled>
+                            <span class="detail-circle-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24">
+                                    <path d="M12 20.5S4.5 16 4.5 10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 3c0 5.8-7.5 10.3-7.5 10.3Z"/>
+                                </svg>
+                            </span>
+                        </button>
+                        <button id="btn-detail-favorite"
+                                class="detail-circle-btn detail-favorite-btn"
+                                type="button" aria-pressed="false"
+                                aria-label="本地收藏" title="本地收藏" disabled>
+                            <span class="detail-circle-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24">
+                                    <path d="M6.5 4.5h11v15l-5.5-3.4-5.5 3.4v-15Z"/>
+                                </svg>
+                            </span>
+                        </button>
+                        <button id="btn-detail-comments"
+                                class="detail-circle-btn detail-comments-btn"
+                                type="button" aria-label="打开评论"
+                                aria-haspopup="dialog"
+                                aria-controls="detail-comment-sheet"
+                                aria-expanded="false" title="评论" disabled>
+                            <span class="detail-circle-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24">
+                                    <path d="M5.5 5.5h13a2 2 0 0 1 2 2v7.2a2 2 0 0 1-2 2H11l-4.8 3.3v-3.3H5.5a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2Z"/>
+                                </svg>
+                            </span>
+                        </button>
+                    </div>
+                    <p id="detail-cloud-info" class="hint detail-action-hint">云端互动会同步到账号。</p>
+                </div>
+                <div class="detail-links">
+                    <div class="detail-link-row">
+                        <span class="detail-link-label">作者</span>
+                        <div id="detail-authors" class="chip-row"></div>
+                    </div>
+                    <div class="detail-link-row">
+                        <span class="detail-link-label">标签</span>
+                        <div id="detail-tags" class="chip-row"></div>
+                    </div>
+                </div>
+                <p id="detail-desc" class="detail-desc hidden"></p>
+            </div>
+
+            <section id="detail-chapters-wrap"
+                     class="well detail-roadmap-card hidden">
+                <div class="detail-roadmap-head">
+                    <h2 class="detail-roadmap-title">章节</h2>
+                    <span id="detail-chapters-summary" class="hint"></span>
+                </div>
+                <div id="detail-chapter-list" class="detail-chapter-list"></div>
+            </section>
+
+            <section id="detail-related-wrap"
+                     class="well detail-roadmap-card hidden">
+                <div class="detail-roadmap-head">
+                    <h2 class="detail-roadmap-title">相关推荐</h2>
+                </div>
+                <div id="detail-related-list" class="detail-related-list"></div>
+            </section>
+
+            <details id="detail-more" class="well detail-more hidden">
+                <summary>更多信息</summary>
+                <pre id="detail-text" class="detail"></pre>
+            </details>
+        </div>
+    </section>
+
+    <!-- ================= ⑤ 我的书架 ================= -->
+    <section id="page-library" class="page hidden">
+        <header class="page-head">
+            <h1 class="page-title">我的书架</h1>
+            <div class="head-actions">
+                <button id="btn-lib-favorites" class="btn small ghost">收藏</button>
+                <button id="btn-lib-manage" class="btn small ghost">管理</button>
+                <button id="btn-lib-open-dir" class="btn small ghost">下载目录</button>
+                <button id="btn-lib-refresh" class="btn small ghost">刷新</button>
+            </div>
+        </header>
+        <div class="page-scroll">
+            <div id="lib-info" class="info-line">正在读取书架…</div>
+            <div id="library-list" class="lib-list">
+                <div class="empty">暂无已下载的本子。下载完成后会自动出现在这里。</div>
+            </div>
+        </div>
+        <footer id="lib-batch-bar" class="page-foot hidden">
+            <button id="btn-lib-select-all" class="btn ghost">全选</button>
+            <span id="lib-selected-count" class="page-ind">已选 0</span>
+            <button id="btn-lib-delete-selected" class="btn danger" disabled>删除选中</button>
+            <button id="btn-lib-exit-manage" class="btn soft">完成</button>
+        </footer>
+    </section>
+
+    <!-- ================= ⑤-B 我的收藏 ================= -->
+    <section id="page-favorites" class="page hidden">
+        <header class="page-head">
+            <div class="head-left">
+                <button id="btn-fav-back" class="btn small ghost"
+                        aria-label="返回">← 返回</button>
+                <h1 class="page-title">我的收藏</h1>
+            </div>
+            <div class="head-actions">
+                <button id="btn-fav-refresh" class="btn small ghost">刷新</button>
+            </div>
+        </header>
+        <div class="page-scroll">
+            <div id="fav-info" class="info-line">正在读取收藏…</div>
+            <div id="favorites-list" class="lib-list">
+                <div class="empty">还没有收藏。进入本子详情后点「收藏」即可加入这里。</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ================= 观看记录 ================= -->
+    <section id="page-history" class="page hidden">
+        <header class="page-head">
+            <div class="head-left">
+                <button id="btn-history-back" class="btn small ghost"
+                        aria-label="返回">← 返回</button>
+                <h1 class="page-title">观看记录</h1>
+            </div>
+            <button id="btn-history-clear" class="btn small ghost">清空</button>
+        </header>
+        <div class="page-scroll">
+            <div id="history-info" class="info-line">正在读取观看记录…</div>
+            <div id="history-list" class="list history-list">
+                <div class="empty">打开本子详情或开始阅读后，记录会出现在这里。</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ================= ⑤-C 本子之神（独立 AI 界面） ================= -->
+    <section id="page-oracle" class="page hidden">
+        <header class="page-head">
+            <div class="head-left">
+                <button id="btn-oracle-back" class="btn small ghost"
+                        aria-label="返回首页">← 返回</button>
+                <h1 class="page-title">本子之神</h1>
+            </div>
+            <div class="head-actions">
+                <span id="oracle-status" class="status-pill info">等待提问</span>
+                <button id="btn-oracle-clear" class="btn small ghost">清空</button>
+            </div>
+        </header>
+        <!-- 结果工具条放在滚动区外：不吸顶、不遮挡结果行，
+             始终位于头部下方，滚多远都能点。 -->
+        <div id="oracle-result-tools" class="oracle-result-tools hidden">
+            <button id="btn-oracle-results-toggle"
+                    class="btn small ghost">折叠结果</button>
+            <button id="btn-oracle-top"
+                    class="btn small ghost">回到顶端</button>
+        </div>
+        <!-- 对话与结果在同一个滚动区里；输入框固定在底部，
+             不再让气泡被拉满整屏（旧版大面积留白的根因）。 -->
+        <div class="page-scroll oracle-scroll">
+            <div id="oracle-chat" class="oracle-chat">
+                <div class="oracle-msg ai">
+                    <div class="who">本子之神</div>
+                    <div class="body">你好，我是本子之神。描述想看的类型、题材或关键词，我会拆成标签去翻书。</div>
+                </div>
+            </div>
+            <div id="oracle-suggestions" class="oracle-suggestions"
+                 aria-label="试试这些">
+                <button class="oracle-chip" data-query="纯爱">纯爱</button>
+                <button class="oracle-chip" data-query="巨乳 制服">巨乳 · 制服</button>
+                <button class="oracle-chip" data-query="百合 校园">百合 · 校园</button>
+                <button class="oracle-chip" data-query="韩漫 全彩">韩漫 · 全彩</button>
+            </div>
+            <div id="oracle-info" class="info-line">描述你想看的类型，本子之神会联想关键词和标签。</div>
+            <div id="oracle-results" class="list oracle-results"></div>
+        </div>
+        <div class="oracle-composer">
+            <div class="oracle-input-row">
+                <input id="oracle-input" type="text"
+                       placeholder="描述你想看的类型、题材或关键词"
+                       autocomplete="off">
+                <button id="btn-oracle-send" class="btn primary">询问</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- ================= ⑥ 个人 / 云端账号 ================= -->
+    <section id="page-profile" class="page hidden">
+        <header class="page-head">
+            <h1 class="page-title">个人</h1>
+            <div class="head-actions">
+                <button id="btn-profile-settings" class="btn ghost" type="button">设置</button>
+            </div>
+        </header>
+        <div class="page-scroll profile-scroll">
+            <p id="profile-message" class="info-line hidden" role="status"></p>
+
+            <section class="profile-card" id="profile-account-card">
+                <div class="profile-card-head">
+                    <div>
+                        <p class="profile-kicker">云端账号</p>
+                        <h2 id="profile-account-name" class="profile-card-title">未登录</h2>
+                    </div>
+                    <span id="account-status" class="profile-state">未登录</span>
+                </div>
+                <p id="profile-guest-hint" class="hint">登录后可查看云端资料、签到、云收藏、云端观看历史、追更和收藏标签。</p>
+                <div id="profile-login-entry" class="profile-actions">
+                    <button id="btn-profile-login-toggle" class="btn primary block" type="button">登录云端账号</button>
+                </div>
+                <div id="profile-account-summary" class="hidden">
+                    <p id="profile-account-meta" class="hint"></p>
+                    <div class="profile-stats">
+                        <div class="profile-stat">
+                            <span class="profile-stat-label">等级</span>
+                            <strong id="profile-level" class="profile-stat-value">—</strong>
+                        </div>
+                        <div class="profile-stat">
+                            <span class="profile-stat-label">金币</span>
+                            <strong id="profile-coin" class="profile-stat-value">—</strong>
+                        </div>
+                        <div class="profile-stat">
+                            <span class="profile-stat-label">云端收藏</span>
+                            <strong id="profile-favorite-count" class="profile-stat-value">—</strong>
+                        </div>
+                        <div class="profile-stat">
+                            <span class="profile-stat-label">账号 ID</span>
+                            <strong id="profile-user-id" class="profile-stat-value">—</strong>
+                        </div>
+                    </div>
+                    <div id="profile-badges" class="chip-row profile-badges"></div>
+                    <div class="profile-actions">
+                        <button id="btn-account-refresh" class="btn soft hidden" type="button">刷新会话</button>
+                        <button id="btn-account-logout" class="btn ghost hidden" type="button">退出登录</button>
+                    </div>
+                </div>
+                <p id="profile-data-info" class="hint"></p>
+                <div id="account-well" class="profile-login-panel hidden">
+                    <p id="account-storage-hint" class="hint">使用系统安全存储保存会话；勾选时同时保存密码用于自动续登。</p>
+                    <div class="field">
+                        <label for="account-username">用户名</label>
+                        <input id="account-username" type="text" autocomplete="username"
+                               autocapitalize="none" spellcheck="false">
+                    </div>
+                    <div class="field">
+                        <label for="account-password">密码</label>
+                        <input id="account-password" type="password"
+                               autocomplete="current-password">
+                    </div>
+                    <div class="field">
+                        <label class="switch">
+                            <input id="account-remember" type="checkbox" checked>
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="switch-text">安全保存登录会话</span>
+                        </label>
+                    </div>
+                    <button id="btn-account-login" class="btn primary block" type="button">登录</button>
+                </div>
+            </section>
+
+            <section class="profile-card" id="profile-daily-card">
+                <div class="profile-card-head">
+                    <div>
+                        <p class="profile-kicker">每日签到</p>
+                        <h2 id="daily-event-name" class="profile-card-title">每日签到</h2>
+                    </div>
+                    <span id="daily-state" class="profile-state">未登录</span>
+                </div>
+                <p id="daily-progress" class="profile-daily-progress"></p>
+                <p id="daily-info" class="hint">登录后查看签到进度。</p>
+                <div id="daily-calendar" class="daily-calendar hidden"
+                     role="grid" aria-label="签到日历"></div>
+                <button id="btn-cloud-checkin" class="btn primary block" type="button" disabled>登录后签到</button>
+                <p id="daily-calendar-hint" class="hint"></p>
+            </section>
+
+            <nav id="profile-tabs" class="profile-tabs" role="tablist" aria-label="云端内容">
+                <button class="profile-tab active" type="button" role="tab"
+                        aria-selected="true" data-profile-tab="favorites">云收藏</button>
+                <button class="profile-tab" type="button" role="tab"
+                        aria-selected="false" data-profile-tab="watch">云历史</button>
+                <button class="profile-tab" type="button" role="tab"
+                        aria-selected="false" data-profile-tab="tracking">追更</button>
+                <button class="profile-tab" type="button" role="tab"
+                        aria-selected="false" data-profile-tab="tags">收藏标签</button>
+            </nav>
+
+            <section id="profile-pane-favorites" class="profile-pane">
+                <h2 class="profile-pane-title">云收藏</h2>
+                <p class="hint">来自服务端的收藏夹；取消收藏、移动和收藏夹操作会同步到云端。</p>
+                <p id="cloud-favorites-info" class="info-line">登录后可查看云收藏。</p>
+                <div class="cloud-toolbar">
+                    <div class="field">
+                        <label for="cloud-fav-folder">收藏夹</label>
+                        <select id="cloud-fav-folder">
+                            <option value="0">全部收藏</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="cloud-fav-order">排序</label>
+                        <select id="cloud-fav-order">
+                            <option value="mr">最新收藏</option>
+                            <option value="mp">图片最多</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="cloud-folder-create">
+                    <input id="cloud-folder-name" type="text" maxlength="80"
+                           placeholder="新收藏夹名称" aria-label="新收藏夹名称">
+                    <button id="btn-cloud-folder-create" class="btn soft" type="button">新建收藏夹</button>
+                </div>
+                <div id="cloud-folder-list" class="cloud-folder-list"></div>
+                <div id="cloud-favorites-list" class="lib-list cloud-list"></div>
+                <div class="cloud-pager">
+                    <button id="btn-cloud-fav-prev" class="btn ghost" type="button">上一页</button>
+                    <span id="cloud-fav-page" class="page-ind">第 1 / 1 页</span>
+                    <button id="btn-cloud-fav-next" class="btn ghost" type="button">下一页</button>
+                </div>
+            </section>
+
+            <section id="profile-pane-watch" class="profile-pane hidden">
+                <h2 class="profile-pane-title">云端观看历史</h2>
+                <p class="hint">这里显示服务端保存的观看历史，不是本机观看记录；删除也会同步到云端。</p>
+                <p id="cloud-watch-info" class="info-line">登录后可查看云端观看历史。</p>
+                <div id="cloud-watch-list" class="lib-list cloud-list"></div>
+                <div class="cloud-pager">
+                    <button id="btn-cloud-watch-prev" class="btn ghost" type="button">上一页</button>
+                    <span id="cloud-watch-page" class="page-ind">第 1 / 1 页</span>
+                    <button id="btn-cloud-watch-next" class="btn ghost" type="button">下一页</button>
+                </div>
+            </section>
+
+            <section id="profile-pane-tracking" class="profile-pane hidden">
+                <h2 class="profile-pane-title">追更</h2>
+                <p class="hint">追更作用于系列，不等同于本地收藏；这里显示服务端的追更列表。</p>
+                <p id="cloud-tracking-info" class="info-line">登录后可查看追更列表。</p>
+                <div id="cloud-tracking-list" class="lib-list cloud-list"></div>
+                <div class="cloud-pager">
+                    <button id="btn-cloud-tracking-prev" class="btn ghost" type="button">上一页</button>
+                    <span id="cloud-tracking-page" class="page-ind">第 1 / 1 页</span>
+                    <button id="btn-cloud-tracking-next" class="btn ghost" type="button">下一页</button>
+                </div>
+            </section>
+
+            <section id="profile-pane-tags" class="profile-pane hidden">
+                <h2 class="profile-pane-title">收藏标签</h2>
+                <p class="hint">多个标签可用逗号或换行分隔；点击已有标签即可移除。</p>
+                <p id="cloud-tags-info" class="info-line">登录后可管理收藏标签。</p>
+                <div class="cloud-tag-add">
+                    <input id="cloud-tag-input" type="text" maxlength="500"
+                           placeholder="输入标签，用逗号分隔" aria-label="收藏标签">
+                    <button id="btn-cloud-tag-add" class="btn primary" type="button">添加标签</button>
+                </div>
+                <div id="cloud-tags-list" class="chip-row cloud-tags"></div>
+            </section>
+        </div>
+    </section>
+
+    <!-- ================= ⑦ 下载设置 ================= -->
+    <section id="page-settings" class="page hidden">
+        <header class="page-head">
+            <div class="head-left">
+                <button id="btn-settings-back" class="btn ghost" type="button">← 个人</button>
+                <h1 class="page-title">下载设置</h1>
+            </div>
+        </header>
+        <div class="page-scroll">
+            <div class="well">
+                <h2 class="well-title">基础设置</h2>
+                <div class="field">
+                    <label>下载目录</label>
+                    <input id="cfg-dir" type="text" readonly>
+                    <p class="hint">Android 版固定为应用专属目录（无需存储权限）</p>
+                </div>
+                <div class="field">
+                    <label for="cfg-export">保存格式</label>
+                    <select id="cfg-export">
+                        <option value="folder">folder 仅图片文件夹（默认）</option>
+                        <option value="pdf">pdf 保存为 PDF</option>
+                        <option value="zip">zip 打包为 ZIP</option>
+                        <option value="long">long 合成一张长图</option>
+                        <option value="pdf+zip">pdf+zip  PDF 与 ZIP 同时生成</option>
+                    </select>
+                    <p class="hint">PDF 为无损嵌入（不重新压缩图片）</p>
+                </div>
+                <div class="field">
+                    <label for="cfg-suffix">图片格式</label>
+                    <select id="cfg-suffix">
+                        <option value=".jpg">.jpg（推荐）</option>
+                        <option value=".png">.png</option>
+                        <option value=".gif">.gif</option>
+                    </select>
+                    <p class="hint">下载后自动转成该格式（Android 版不含 .webp）</p>
+                </div>
+                <div class="field">
+                    <label class="switch">
+                        <input id="cfg-cleanup" type="checkbox" checked>
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">导出后删除图片文件夹</span>
+                    </label>
+                    <p class="hint">只保留 PDF / ZIP / 长图。图片必须先下载才能合成，完成后会自动清理。</p>
+                </div>
+                <div class="field">
+                    <label for="cfg-zh">中文转换</label>
+                    <select id="cfg-zh">
+                        <option value="zh-cn">简体</option>
+                        <option value="zh-tw">繁体</option>
+                        <option value="none">不转换</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">网络设置</h2>
+                <div class="field">
+                    <label for="cfg-client">客户端类型</label>
+                    <select id="cfg-client">
+                        <option value="api">api 移动端（不限 IP，推荐）</option>
+                        <option value="html">html 网页端（效率高）</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="cfg-retry">重试次数</label>
+                    <input id="cfg-retry" type="number" min="0" max="10" value="3"
+                           inputmode="numeric">
+                </div>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">账号与个人</h2>
+                <p class="hint">账号登录、每日签到、云收藏、云端历史、追更和收藏标签已迁移到个人页。</p>
+                <button id="btn-settings-profile" class="btn soft block" type="button">打开个人页</button>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">安全</h2>
+                <div class="field">
+                    <label class="switch">
+                        <input id="cfg-applock" type="checkbox">
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">启动密码</span>
+                    </label>
+                    <p class="hint">开启后下次启动需要输入密码。忘记密码需使用设置时生成的恢复密钥；两者都丢失只能清除应用数据/卸载重装。</p>
+                </div>
+                <button id="btn-applock-change" class="btn soft block hidden">修改密码</button>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">首页与导航</h2>
+                <p class="hint">首页快捷图标（第 4 个固定为「全部程序」）</p>
+                <div class="field">
+                    <label for="quick-0">图标 1</label>
+                    <select id="quick-0">
+                        <option value="">（空）</option>
+                        <option value="home">首页</option>
+                        <option value="download">下载</option>
+                        <option value="search">搜索</option>
+                        <option value="ranking">排行</option>
+                        <option value="library">书架</option>
+                        <option value="favorites">收藏</option>
+                        <option value="history">观看记录</option>
+                        <option value="feed">发现</option>
+                        <option value="oracle">本子之神</option>
+                        <option value="log">日志</option>
+                        <option value="profile">个人</option>
+                        <option value="settings">设置</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="quick-1">图标 2</label>
+                    <select id="quick-1">
+                        <option value="">（空）</option>
+                        <option value="home">首页</option>
+                        <option value="download">下载</option>
+                        <option value="search">搜索</option>
+                        <option value="ranking">排行</option>
+                        <option value="library">书架</option>
+                        <option value="favorites">收藏</option>
+                        <option value="history">观看记录</option>
+                        <option value="feed">发现</option>
+                        <option value="oracle">本子之神</option>
+                        <option value="log">日志</option>
+                        <option value="profile">个人</option>
+                        <option value="settings">设置</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="quick-2">图标 3</label>
+                    <select id="quick-2">
+                        <option value="">（空）</option>
+                        <option value="home">首页</option>
+                        <option value="download">下载</option>
+                        <option value="search">搜索</option>
+                        <option value="ranking">排行</option>
+                        <option value="library">书架</option>
+                        <option value="favorites">收藏</option>
+                        <option value="history">观看记录</option>
+                        <option value="feed">发现</option>
+                        <option value="oracle">本子之神</option>
+                        <option value="log">日志</option>
+                        <option value="profile">个人</option>
+                        <option value="settings">设置</option>
+                    </select>
+                </div>
+                <p class="hint">底部导航（前 3 个可选，后 2 个固定为「发现」与「个人」；设置可从个人页右上角进入）</p>
+                <div class="field">
+                    <label for="bottom-0">标签 1</label>
+                    <select id="bottom-0">
+                        <option value="">（空）</option>
+                        <option value="home">首页</option>
+                        <option value="download">下载</option>
+                        <option value="ranking">排行</option>
+                        <option value="library">书架</option>
+                        <option value="favorites">收藏</option>
+                        <option value="history">观看记录</option>
+                        <option value="oracle">本子之神</option>
+                        <option value="log">日志</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="bottom-1">标签 2</label>
+                    <select id="bottom-1">
+                        <option value="">（空）</option>
+                        <option value="home">首页</option>
+                        <option value="download">下载</option>
+                        <option value="ranking">排行</option>
+                        <option value="library">书架</option>
+                        <option value="favorites">收藏</option>
+                        <option value="history">观看记录</option>
+                        <option value="oracle">本子之神</option>
+                        <option value="log">日志</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="bottom-2">标签 3</label>
+                    <select id="bottom-2">
+                        <option value="">（空）</option>
+                        <option value="home">首页</option>
+                        <option value="download">下载</option>
+                        <option value="ranking">排行</option>
+                        <option value="library">书架</option>
+                        <option value="favorites">收藏</option>
+                        <option value="history">观看记录</option>
+                        <option value="oracle">本子之神</option>
+                        <option value="log">日志</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="cfg-reader-mode">阅读翻页方式</label>
+                    <select id="cfg-reader-mode">
+                        <option value="both">滑动 + 点击左右</option>
+                        <option value="swipe">仅滑动</option>
+                        <option value="tap">仅点击左右</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="switch">
+                        <input id="cfg-long-scroll" type="checkbox" checked>
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">长图 / PDF 上下滚动</span>
+                    </label>
+                    <p class="hint">开启后长条图与 PDF 像文档一样上下滑动；逐页图片仍用左右翻页。</p>
+                </div>
+                <button id="btn-save-nav" class="btn primary block">保存导航设置</button>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">并发设置</h2>
+                <div class="field">
+                    <label for="cfg-photo">章节并发数</label>
+                    <input id="cfg-photo" type="number" min="1" max="10" value="2"
+                           inputmode="numeric">
+                </div>
+                <div class="field">
+                    <label for="cfg-image">图片并发数</label>
+                    <input id="cfg-image" type="number" min="5" max="100" step="5" value="30"
+                           inputmode="numeric">
+                </div>
+                <button id="btn-save-cfg" class="btn primary block">保存当前设置</button>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">旧版数据迁移</h2>
+                <p class="hint">安卓新版本不能直接读取旧安装包的私有目录。若选择器里看不到旧版 Android/data，先用文件管理器把旧版 JMComic 文件夹复制到“下载”等可见目录，再从这里选择；工具会合并复制 PDF、图片目录和 .online 缓存并重建书架，不会删除源文件。</p>
+                <div id="migration-status" class="info-line">尚未执行迁移扫描</div>
+                <div class="migration-actions">
+                    <button id="btn-migrate-folder" class="btn primary block">从系统目录导入旧数据</button>
+                    <button id="btn-migrate-scan" class="btn soft block">扫描当前目录并重建书架</button>
+                </div>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">存储与缓存</h2>
+                <p class="hint">在线阅读会把章节图片缓存到应用目录；阅读长图 / PDF / ZIP 也会生成本地缓存。清除缓存不影响已下载的本子。</p>
+                <div id="cache-size" class="info-line">正在统计缓存…</div>
+                <button id="btn-clear-cache" class="btn soft block">清除阅读缓存</button>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">运行日志</h2>
+                <p class="hint">查看下载、检索与错误记录；日志只保留本次运行的内容。</p>
+                <button id="btn-open-log" class="btn soft block">打开运行日志</button>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">环境检测</h2>
+                <div id="env-status" class="info-line">尚未检测</div>
+                <button id="btn-probe" class="btn soft block">重新检测依赖</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- ================= ⑦ 运行日志（独立界面） ================= -->
+    <section id="page-log" class="page hidden">
+        <header class="page-head">
+            <div class="head-left">
+                <button id="btn-log-back" class="btn small ghost"
+                        aria-label="返回">← 返回</button>
+                <h1 class="page-title">运行日志</h1>
+            </div>
+        </header>
+        <div class="page-scroll">
+            <div id="log" class="log"></div>
+        </div>
+        <footer class="page-foot">
+            <button id="btn-clear-log" class="btn soft">清空日志</button>
+        </footer>
+    </section>
+<!-- ================= 底部导航 ================= -->
+<nav id="tabbar" class="c-ios-pill-tabbar" aria-label="主导航">
+    <!-- 落定时的静态内容：默认底栏（首页 / 下载 / 书架 / 发现 / 个人）。
+         脚本加载后会把这里替换成按设置生成的版本；无脚本时这一屏仍完整。 -->
+    <div class="pt-dock">
+        <div class="pt-bar" role="tablist" aria-label="主导航">
+            <div class="pt-row">
+                <span class="pt-lens" aria-hidden="true"></span>
+                <button class="pt-tab" type="button" role="tab" data-key="home"
+                        aria-selected="true" tabindex="0">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h6a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H4V5zm16 0h-6a2 2 0 0 0-2 2v12a2 2 0 0 1 2-2h6V5z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                    <span>首页</span>
+                </button>
+                <button class="pt-tab" type="button" role="tab" data-key="download"
+                        aria-selected="false" tabindex="-1">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v10.2M7.8 9.8 12 14l4.2-4.2M5 19.5h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span>下载</span>
+                </button>
+                <button class="pt-tab" type="button" role="tab" data-key="library"
+                        aria-selected="false" tabindex="-1">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 4h4v16H5zm5 2h4v14h-4zm5-1l4 1-2.5 14-4-1z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span>书架</span>
+                </button>
+                <button class="pt-tab" type="button" role="tab" data-key="feed"
+                        aria-selected="false" tabindex="-1">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8 8 0 0 1-8 8H5l2.2-3A8 8 0 1 1 21 11.5z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span>发现</span>
+                </button>
+                <button class="pt-tab" type="button" role="tab" data-key="profile"
+                        aria-selected="false" tabindex="-1">
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="8" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 20c.6-3.5 3.1-5.3 6.5-5.3s5.9 1.8 6.5 5.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                    <span>个人</span>
+                </button>
+            </div>
+        </div>
+        <div class="pt-search">
+            <button class="pt-search-toggle" type="button" aria-label="搜索"
+                    aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+            </button>
+            <input id="pill-search" class="pt-q" type="search" tabindex="-1"
+                   placeholder="搜索本子、作者、标签…" aria-label="搜索本子、作者、标签"
+                   autocomplete="off" enterkeyhint="search">
+        </div>
+    </div>
+</nav>
+
+</main>
+
+
+<!-- ================= 详情 · 更多操作面板 ================= -->
+<div id="detail-more-sheet" class="detail-sheet-overlay hidden" aria-hidden="true">
+    <div class="detail-sheet-scrim" aria-hidden="true"></div>
+    <section id="detail-more-panel" class="detail-sheet detail-more-sheet"
+             role="dialog" aria-modal="true"
+             aria-labelledby="detail-more-title" tabindex="-1">
+        <div class="detail-sheet-handle" aria-hidden="true"></div>
+        <header class="detail-sheet-head">
+            <h2 id="detail-more-title" class="detail-sheet-title">更多操作</h2>
+            <button id="btn-detail-more-close" class="detail-sheet-close"
+                    type="button" aria-label="关闭更多操作">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m6 6 12 12M18 6 6 18"
+                          stroke="currentColor" stroke-width="1.8"
+                          stroke-linecap="round"/>
+                </svg>
+            </button>
+        </header>
+        <div class="detail-more-grid">
+            <button id="btn-detail-cloud-favorite" class="detail-more-action"
+                    type="button" disabled>
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M7 18a4 4 0 0 1 .7-7.94A5.5 5.5 0 0 1 18.3 9.7 3.8 3.8 0 0 1 18 17H7Z"/>
+                        <path d="M12 10v5m-2.5-2.5L12 15l2.5-2.5"/>
+                    </svg>
+                </span>
+                <span id="detail-cloud-favorite-label" class="detail-more-label">云收藏</span>
+            </button>
+            <button id="btn-detail-tracking" class="detail-more-action"
+                    type="button" disabled>
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M18 9a6 6 0 0 0-12 0c0 7-2.5 7-2.5 8h17C20.5 16 18 16 18 9Z"/>
+                        <path d="M10 20a2 2 0 0 0 4 0"/>
+                    </svg>
+                </span>
+                <span id="detail-tracking-label" class="detail-more-label">追更</span>
+            </button>
+            <button id="btn-detail-like" class="detail-more-action"
+                    type="button" aria-pressed="false" disabled>
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M7 10v10H4V10h3Zm0 0 3.5-7A2 2 0 0 1 14 4.5V9h4.2a2 2 0 0 1 2 2.4l-1.3 6.5a2 2 0 0 1-2 1.6H7"/>
+                    </svg>
+                </span>
+                <span id="detail-interest-like-label" class="detail-more-label">感兴趣</span>
+            </button>
+            <button id="btn-detail-dislike" class="detail-more-action"
+                    type="button" aria-pressed="false" disabled>
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M17 14V4h3v10h-3Zm0 0-3.5 7A2 2 0 0 1 10 19.5V15H5.8a2 2 0 0 1-2-2.4l1.3-6.5a2 2 0 0 1 2-1.6H17"/>
+                    </svg>
+                </span>
+                <span id="detail-interest-dislike-label" class="detail-more-label">不感兴趣</span>
+            </button>
+            <button id="btn-detail-download" class="detail-more-action"
+                    type="button" disabled>
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M12 4v10.2M7.8 9.8 12 14l4.2-4.2M4 20h16"/>
+                    </svg>
+                </span>
+                <span class="detail-more-label">下载</span>
+            </button>
+        </div>
+        <p class="hint detail-more-hint">云端操作会同步到账号；本地收藏与云收藏分开保存。</p>
+    </section>
+</div>
+
+<!-- ================= 详情 · 评论面板 ================= -->
+<div id="detail-comment-sheet" class="detail-sheet-overlay hidden" aria-hidden="true">
+    <div class="detail-sheet-scrim" aria-hidden="true"></div>
+    <section id="detail-comment-panel" class="detail-sheet detail-comment-sheet"
+             role="dialog" aria-modal="true"
+             aria-labelledby="detail-comment-sheet-title" tabindex="-1">
+        <div class="detail-sheet-handle" aria-hidden="true"></div>
+        <header class="detail-sheet-head detail-comment-head">
+            <h2 id="detail-comment-sheet-title" class="detail-sheet-title">评论
+                <span id="detail-comment-count" class="detail-count"></span>
+            </h2>
+            <div class="detail-sheet-head-actions detail-comment-head-actions">
+                <button id="btn-detail-comments-refresh" class="comment-refresh"
+                        type="button" aria-label="刷新评论" title="刷新评论" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M20 11a8 8 0 1 0-2.35 5.65M20 4v7h-7"
+                              stroke="currentColor" stroke-width="1.7"
+                              stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </button>
+                <button id="btn-detail-comment-close" class="detail-sheet-close"
+                        type="button" aria-label="关闭评论">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m6 6 12 12M18 6 6 18"
+                              stroke="currentColor" stroke-width="1.8"
+                              stroke-linecap="round"/>
+                    </svg>
+                </button>
+            </div>
+        </header>
+        <div id="detail-comment-scroll" class="detail-comment-scroll">
+            <p id="detail-comment-info" class="hint detail-comment-info"
+               role="status"></p>
+            <div id="detail-comment-list" class="comment-list">
+                <p class="hint"></p>
+            </div>
+            <div id="detail-comment-more-wrap" class="row hidden">
+                <button id="btn-detail-comments-more" class="btn ghost block">
+                    加载更多评论
+                </button>
+            </div>
+        </div>
+        <div id="detail-comment-composer" class="detail-comment-composer">
+            <div id="detail-comment-guest" class="comment-guest">
+                <button id="btn-detail-comment-login" class="btn primary block"
+                        type="button">登录后评论</button>
+            </div>
+            <div id="detail-comment-form" class="hidden">
+                <div id="detail-comment-reply" class="comment-reply-target hidden">
+                    <span id="detail-comment-reply-label" class="comment-reply-label"></span>
+                    <button id="btn-detail-comment-reply-cancel"
+                            class="comment-reply-cancel" type="button"
+                            aria-label="取消回复" title="取消回复">×</button>
+                </div>
+                <div class="comment-input-row">
+                    <label class="switch comment-spoiler">
+                        <input id="detail-comment-spoiler" type="checkbox">
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">剧透</span>
+                    </label>
+                    <textarea id="detail-comment-input" rows="1" maxlength="2000"
+                              aria-label="评论内容"
+                              placeholder="说点什么…"></textarea>
+                    <button id="btn-detail-comment-submit"
+                            class="comment-send-btn" type="button"
+                            aria-label="发表评论" title="发表评论" disabled>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M21 3 10.2 13.8M21 3l-6.2 18-3.7-7.2L3 10.1 21 3Z"
+                                  fill="none" stroke="currentColor"
+                                  stroke-width="1.7" stroke-linecap="round"
+                                  stroke-linejoin="round"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <p id="detail-comment-compose-info"
+               class="hint detail-comment-compose-info" role="status"></p>
+        </div>
+    </section>
+</div>
+
+
+<!-- ================= 内置阅读器 ================= -->
+<div id="gallery" class="gallery hidden">
+    <header class="gallery-bar">
+        <span id="gallery-title" class="gallery-title">阅读</span>
+        <div class="gallery-actions">
+            <button id="gallery-chapter-prev" class="btn small ghost hidden">上一章</button>
+            <button id="gallery-chapter-next" class="btn small soft hidden">下一章</button>
+            <button id="gallery-close" class="btn small ghost">关闭</button>
+        </div>
+    </header>
+    <div class="gallery-stage">
+        <img id="gallery-img" alt="本子页面">
+        <div id="gallery-scroll" class="gallery-scroll hidden"></div>
+        <div id="gallery-loading" class="gallery-loading">
+            <div class="spinner" aria-hidden="true"></div>
+            <div id="gallery-loading-text" class="gallery-loading-text">正在加载图片…</div>
+            <button id="gallery-retry" class="btn small soft hidden">重试</button>
+        </div>
+    </div>
+    <div class="gallery-jumpbar">
+        <label for="gallery-jump-input" class="gallery-jump-label">跳页</label>
+        <input id="gallery-jump-input" class="gallery-jump-input"
+               type="number" inputmode="numeric" min="1" step="1"
+               placeholder="页码" aria-label="跳到第几页">
+        <button id="btn-gallery-jump" class="btn small soft">前往</button>
+        <span id="gallery-jump-total" class="gallery-jump-total">/ 1 页</span>
+    </div>
+    <footer class="gallery-foot">
+        <button id="gallery-prev" class="btn ghost">上一页</button>
+        <span id="gallery-ind" class="page-ind">1 / 1</span>
+        <button id="gallery-next" class="btn ghost">下一页</button>
+    </footer>
+</div>
+
+<!-- ================= 确认弹窗 ================= -->
+<div id="modal" class="modal hidden">
+    <div class="modal-box">
+        <div id="modal-text" class="modal-text"></div>
+        <div class="row modal-btns">
+            <button id="modal-cancel" class="btn ghost">取消</button>
+            <button id="modal-ok" class="btn danger">确定删除</button>
+        </div>
+    </div>
+</div>
+
+<div id="loading" class="loading-overlay hidden">
+    <div class="spinner" aria-hidden="true"></div>
+    <div id="loading-text" class="loading-text">正在加载…</div>
+    <button id="loading-cancel" class="btn small ghost hidden">取消</button>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

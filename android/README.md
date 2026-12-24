@@ -1,0 +1,510 @@
+# JM-Aimlabs · Android 版
+
+> 本仓库是独立的 Android 客户端，不包含桌面端实现或 Windows 成品。应用采用：
+> **UI 用 WebView（HTML/CSS/JS，铜版画主题 v2.0：底部导航 + 懂车帝式排行榜 + 独立日志页 + 内置翻页阅读器） + 业务逻辑复用 Python（jmcomic）**。
+
+---
+
+## 为什么选「Chaquopy + WebView」
+
+| 方案 | UI 工作量 | Python 复用 | 结论 |
+|---|---|---|---|
+| **Chaquopy + WebView** ✅ | HTML/CSS/JS 界面 | `core/jm_service.py` 原样复用 | **本方案** |
+| Kivy / Buildozer | 全写 Kivy | 复用 | 构建链踩坑多 |
+| Chaquopy + Compose | 原生 UI 全写 | 复用 | 工作量最大 |
+
+架构（单进程）：
+
+```
+┌──────────────────────── Android App ─────────────────────────┐
+│  MainActivity (Kotlin)                                       │
+│    ├── WebView  ⇄  assets/index.html + style.css + app.js     │
+│    │        JS ──Android.call(json)──▶ Kotlin                 │
+│    │        JS ◀──window.jmOnEvent─── Kotlin                  │
+│    ├── DownloadService   前台服务，下载期间保活                 │
+│    ├── ImageDecodeBridge BitmapFactory 解码（兜底 Pillow 缺 WebP）│
+│    └── Chaquopy ──▶ android_bridge.py ──▶ jm_service.py        │
+│                                              │                │
+│                                         jmcomic 2.7.16        │
+└───────────────────────────────────────────────────────────────┘
+```
+
+**`core/jm_service.py` 是平台无关的业务内核**，
+没有逻辑重复。Android 通过 `chaquopy.sourceSets.srcDir("../../core")` 引入。
+
+---
+
+## 目录结构
+
+```
+android/
+├── build_apk.bat / build_apk.ps1   一键构建（自动装工具链）
+├── settings.gradle / build.gradle / gradle.properties
+├── local.properties                ← 构建时生成（sdk.dir）
+├── chaquopy-wheels/                本地 wheel（见下文「三个硬坑」）
+│   ├── curl_cffi-0.16.3-py3-none-any.whl
+│   └── img2pdf-0.6.3-py3-none-any.whl
+└── app/
+    ├── build.gradle                Chaquopy 配置 + pip 依赖
+    ├── proguard-rules.pro
+    └── src/main/
+        ├── AndroidManifest.xml
+        ├── java/com/jmcomic/gui/
+        │   ├── MainActivity.kt           WebView + JS 桥
+        │   ├── PyEmitter.kt              Python → Kotlin 回调出口
+        │   ├── ImageDecodeBridge.kt      BitmapFactory 解码桥
+        │   └── DownloadService.kt        前台服务（下载保活）
+        ├── python/
+        │   └── android_bridge.py         JSON 协议桥
+        ├── assets/                       WebView UI
+        │   ├── index.html
+        │   ├── style.css
+        │   └── app.js
+        └── res/
+            ├── drawable/ic_launcher.xml
+            └── values/{colors,strings,themes}.xml
+```
+
+---
+
+## 构建
+
+### 前置
+
+- Windows + PowerShell 5.1+
+- 网络能访问 `dl.google.com` / `services.gradle.org`（已配国内镜像）/ `mavenCentral` / `chaquo.com`
+- 磁盘约 **2.5 GB**（JDK + SDK + Gradle + 依赖）
+
+### 一键构建
+
+```bat
+cd /d <checkout>\android
+build_apk.bat
+```
+
+参数：
+
+```bat
+build_apk.bat           :: 默认构建 arm64-v8a release 包
+build_apk.bat x86_64    :: 只出模拟器版
+build_apk.bat clean     :: 先 clean
+```
+
+脚本会自动（已存在的跳过，全部放在 `android/.toolchain/`，删掉即可完全清理）：
+
+1. 下载 **Temurin JDK 17** → `.toolchain/jdk17`
+2. 下载 **Android cmdline-tools** → `.toolchain/android-sdk`
+3. `sdkmanager` 装 `platform-tools` / `platforms;android-34` / `build-tools;34.0.0`（自动接受许可）
+4. 下载 **Gradle 8.7**（腾讯/华为镜像优先，官方兜底）
+5. 生成 `local.properties`
+6. `gradle assembleRelease`（正式包不可调试；预览调试包可手动执行 `gradle assembleDebug`）
+
+产物：
+
+```
+android/app/build/outputs/apk/release/app-release.apk
+```
+
+安装到手机（开启 USB 调试）：
+
+```bat
+.toolchain\android-sdk\platform-tools\adb.exe install -r app\build\outputs\apk\release\app-release.apk
+```
+
+> 公仓库不保存签名私钥。构建前按 `android/signing/README.md` 把 release
+> keystore 放在仓库外，并通过被忽略的 `signing/local.properties` 或
+> `JM_ANDROID_SIGNING_*` 环境变量注入。丢失同一签名身份后无法覆盖安装。
+
+**改了 Python 或前端资源后**：直接重跑 `build_apk.bat` 即可（增量构建通常 20~60 秒）。
+
+---
+
+## 三个硬坑（都已解决）
+
+### 1. `curl_cffi` 在 Android 上不存在 —— 用占位包
+
+两个问题叠在一起：
+
+- **`import jmcomic` 会直接失败**：`jmcomic/__init__.py` 模块级导入 `jm_async_client`，
+  后者**模块级**执行 `from curl_cffi.requests import AsyncSession`；
+- **pip 会去编译 curl_cffi 并失败**：pip 解析传递依赖，`jmcomic` 硬依赖 `curl-cffi`，
+  而 Chaquopy 仓库里没有它、也没有 Android wheel。
+
+**解决**：`tools/make_android_wheels.py` 生成纯 Python 占位包
+`curl_cffi-0.16.3`，名字/版本与真包一致（满足 pip），提供
+`curl_cffi.requests`（满足导入），并标记 `__is_stub__ = True`。jmcomic 2.7.16
+会向传输层传入 `discard_cookies`、`impersonate` 等 curl 专用参数；占位
+`Session` 与顶层请求函数会安全忽略这些参数并设置默认超时，继续由标准
+`requests` 完成 HTTP(S) 请求。
+
+### 2. `requests` 后端的 cookies 类型坑 —— jmfix postman
+
+jmcomic 在 `JmApiClient.ensure_have_cookies()` 里执行：
+
+```python
+self['cookies'] = dict(resp.cookies)      # 普通 dict
+```
+
+`AbstractSessionPostman.__setitem__` 会 setattr 到 `session.cookies`。
+curl_cffi 的 session 接受 dict，但 **`requests.Session.cookies` 必须是 `RequestsCookieJar`**
+→ 后续请求炸出：
+
+```
+AttributeError: 'dict' object has no attribute 'extract_cookies'
+```
+
+**解决**：旧版 jmcomic 使用
+`core/jm_service.py::register_fixed_requests_postman()` 注册的
+`requests-session-jmfix`（赋 dict 时自动转 cookiejar）。jmcomic 2.7.16 则
+直接使用其内置 `jmcomic.common.Postmans`；Android 占位传输会兼容这些调用。
+两者都**不修改 jmcomic 源码**。
+
+后端选择（`auto_postman_type()`）：
+
+| 环境 | 选中后端 |
+|---|---|
+| 有真实 curl_cffi（PC 测试环境） | `curl_cffi` |
+| Android + jmcomic 2.7.16 占位包 | `curl_cffi_session`（实际由 requests 执行） |
+| 旧版 jmcomic + Android 占位包 | `requests-session-jmfix` |
+
+### 3. 图片是 WebP，而 Chaquopy 的 Pillow 没有 WebP 解码器
+
+**症状**：下载一本直接失败，日志里是
+
+```
+UnidentifiedImageError('cannot identify image file <_io.BytesIO object at ...>')
+```
+
+**原因**：禁漫的图就是 WebP（实测头 12 字节 `RIFF` + `WEBP`）。
+而 Chaquopy 的 Pillow 没编 WebP —— APK 里它的原生模块只有
+
+```
+PIL/_imaging.so  _imagingft.so  _imagingmath.so  _imagingmorph.so  _imagingtk.so
+原生库只有: libfreetype.so  libjpeg_chaquopy.so  libyaml-0.so
+```
+
+**缺少 `PIL/_webp.so`**。
+
+而 jmcomic 的解密算法（禁漫图片按行分段打乱后再重排）必须拿到**真实像素**：
+
+```python
+w, h = img_src.size
+img_decode = Image.new("RGB", (w, h))
+img_decode.paste(img_src.crop(...), ...)
+img_decode.save(path)
+```
+
+所以「跳过 PIL」根本做不到，只能想办法让它能打开 WebP。
+
+**解决**：Android 系统自带的 `BitmapFactory` 原生支持 WebP。
+用 Chaquopy 调它取像素，再组装回 `PIL.Image` 交给 jmcomic：
+
+```
+webp bytes ──PIL 打不开──▶ ImageDecodeBridge.decodeToRaw()   (Kotlin / BitmapFactory)
+                                          │  返回 [w(4)][h(4)][RGB...]
+                                          ▼
+                              PIL.Image.frombytes("RGB", (w,h), ...)
+                                          ▼
+                          jmcomic 的 crop / paste / save 正常工作
+```
+
+实现在 `core/jm_service.py::install_android_image_codec()`，
+它包一层 `JmImageTool.open_image`：**PIL 打得开就用 PIL，打不开才走平台解码**。
+PC 测试环境探测不到 Android 桥接类，**不打补丁、行为完全不变**。
+
+> 顺带：`.webp` 也不能作为**输出**格式 —— Android 的 Pillow 同样没有 WebP 编码器。
+> 所以 Android 版「图片格式」去掉了 `.webp`，存量配置若为 `.webp` 会自动回落 `.jpg`。
+
+---
+
+## 保存格式支持情况
+
+| 格式 | Android | 说明 |
+|---|---|---|
+| `folder` 图片文件夹 | ✅ | |
+| `pdf` 保存为 PDF | ✅ | 见下方「PDF 用重打包的 img2pdf」 |
+| `zip` 打包为 ZIP | ✅ | |
+| `long` 长图 | ✅ | Pillow 有 Android 包 |
+| `pdf+zip` | ✅ | |
+| 7z / 加密压缩包 | ❌ | 依赖 py7zr / pyzipper / psutil，无 Android 原生包；GUI 用不到 |
+
+### PDF 用重打包的 img2pdf
+
+官方 `img2pdf` 的 METADATA 声明 `Requires-Dist: pikepdf`，而 pikepdf 没有 Android 原生包
+→ pip 会去编译并失败。
+
+**但 pikepdf 在运行时是可选的**，img2pdf 源码里就是：
+
+```python
+try:
+    import pikepdf
+    have_pikepdf = True
+except ImportError:
+    have_pikepdf = False
+```
+
+缺失时它自动使用内置 `internal` 引擎（jmcomic 的注释也写明
+「img2pdf 总是需要；pikepdf 仅在加密 pdf 时需要」）。
+
+所以 `tools/make_android_wheels.py` 把本机装好的 `img2pdf.py`
+按 Android 的实际情况**重写依赖声明**（只留 Pillow）打成 wheel，
+**img2pdf 源码一行未改**。
+
+> 注意：`img2pdf` 是 LGPL-3.0 授权的第三方库，仅为你自己的应用打包使用即可。
+
+---
+
+## Android 平台约束
+
+### 下载目录固定
+
+用应用专属外部目录，**无需任何存储权限**：
+
+```
+/storage/emulated/0/Android/data/com.jmcomic.gui/files/JMComic
+```
+
+文件管理器可以看到（部分机型需进 "Android/data" 找）。
+下载路径仍保持固定，不会为了迁移而改成任意目录。旧版数据可在
+「下载设置 → 旧版数据迁移」中处理：
+
+* **从系统目录导入旧数据**：通过 `ACTION_OPEN_DOCUMENT_TREE` 选择原数据目录，
+  原生层把文件合并复制到当前下载目录；目标已存在且大小相同的文件会跳过，不删除
+  源文件；
+* **扫描当前目录并重建书架**：递归扫描当前下载目录，识别 `[JM车号]` PDF/ZIP、
+  图片文件夹、旧版无车号图片目录和 `.online/<本子ID>` 阅读缓存，并重建书架索引；
+* Android 11+ 不允许新包直接读取旧安装包的私有外部目录，因此工具使用系统目录
+  选择器或当前目录扫描，不依赖修改固定下载路径。若 DocumentsUI 不显示旧包的
+  `Android/data/...`，需先用支持该目录的文件管理器把旧 `JMComic` 文件夹复制到
+  “下载”等公共目录，再从 App 内选择。
+
+### 下载保活
+
+`DownloadService` 是前台服务，下载期间挂常驻通知，避免 App 被系统回收；
+下载期间同时持有 `PARTIAL_WAKE_LOCK`，熄屏后下载线程也能继续跑。
+（Android 13+ 首次点下载会弹通知权限，允许即可。）
+
+### 导出后清理原图
+
+「下载设置」里勾选 **导出后删除图片文件夹**（默认开启）后：
+
+* 图片仍会先下载（PDF/ZIP/长图必须先有图才能合成）；
+* 导出成功后由 jmcomic 插件 + `core/jm_progress.py` 一起删除原图与空章节目录，
+  只保留 `[JM车号]标题.pdf/.zip/.png`；
+* `pdf+zip` 会等两种格式都导出完再删，不会出现 ZIP 缺图。
+
+### 我的书架
+
+* 下载成功后自动记录到 `jmcomic_library.json`（与配置同目录）；
+* 旧版文件可通过上述迁移工具递归导入；`.online` 缓存也会成为可打开的书架条目，
+  同一车号的 PDF 与 `.online` 缓存自动合并，无车号但标题与 PDF 相同的图片目录也
+  会合并到同一本；
+* 书架页可查看已下载本子、封面、格式、页数、占用空间；
+* **观看**：图片文件夹在 App 内直接阅读（Kotlin `shouldInterceptRequest`
+  从下载目录读文件，不经过网络）；PDF/ZIP 交给系统应用打开；
+* **删除**：二次确认后删除该本子的所有文件/文件夹，并同步书架。
+  所有删除都限制在下载目录内部（canonical path 校验）。
+
+### 图片级下载进度
+
+`core/jm_progress.py` 派生一个 `JmDownloader` 子类，通过
+`download_album(..., downloader=...)` 接管 `before_album` / `after_image` /
+`after_album` 回调，把下载进度按**图片张数**上报（默认 0.12s 节流）。
+Android 构建和源码测试共用同一份实现：
+
+* 单本：进度条量程 0~100，随图片推进；
+* 批量：每个本子占 100 格，`(本子序号-1)*100 + 本子百分比`；
+* 旧版 jmcomic 不支持自定义 downloader 时自动退化为「整本完成才更新」。
+
+### 首次启动较慢
+
+Chaquopy 首次运行要解压 Python 运行时和依赖，通常 2-5 秒。
+
+### 初始化失败时不再「黑盒」
+
+`android_bridge.init()` 与 `MainActivity` 都会把**真实异常 + traceback**
+通过 `window.jmOnEvent({kind:"fatal"})` 推到 App 内的【运行日志】，
+不需要连 adb 就能看到原因。
+
+### 个人页与云端账号管理
+
+- 底部固定项现在是「发现」与「个人」；旧配置里的 `settings` 会在解析时无损映射为 `profile`，
+  不会丢掉前三个自定义标签。设置页从个人页右上角进入，并提供返回个人页的按钮。
+- 账号登录表单只在个人页出现，设置页保留入口说明；登录、刷新会话、退出登录继续复用
+  `authStatus` / `authLogin` / `authRefresh` / `authLogout`。
+- 个人页使用服务端协议展示资料、每日签到、云收藏（含收藏夹管理）、云端观看历史、
+  系列追更和收藏标签。详情页以在线阅读为唯一宽主按钮，云点赞、本地收藏和评论
+  收敛为三个圆形图标按钮；云收藏、追更、感兴趣和下载放进“更多操作”底部面板。
+  云点赞按服务端 `detail.liked` 初始化并支持点赞/取消点赞；评论按需在底部面板
+  打开，标题在左、刷新圆钮在关闭 X 左侧同一行；上方评论列表独立滚动，下方固定
+  紧凑输入栏。评论卡不再有文字“回复”按钮：点击他人评论整卡或聚焦后按
+  Enter/Space 会回复该作者（嵌套回复回复其自身作者），取消/清空回复目标后恢复；
+  未登录点击他人评论会进入个人页登录。自己的评论右下角是纯图标垃圾桶（40px
+  视觉、44px 命中区），确认“是否删除这条评论？”后才请求；失败保留草稿、剧透、
+  回复目标并给出友好提示；返回键先关面板再离开详情。
+- 首页五个快捷入口（本子之神、下载、书架、排行、全部）为紧凑居中的纯图标玻璃
+  圆钮，底部留白 24px（约 24–28px 内容间隔）；页头只留标题与右上角刷新圆钮，
+  刷新与 header 右边保持约 16px 内缩，随首页滚动上移并在顶部安全区吸附，横向
+  位置不变。六个圆钮统一使用现有 `--jm-glass-*` 半透明填充、模糊、高光和阴影，
+  图标子节点不创建模糊；名称保存在 `aria-label` 与 `title`；底部导航的可见文字
+  保持原样。
+- 每个云端读写各自防重入；筛选或会话变化会使迟到响应失效，写操作完成后重新读取服务端
+  列表，不在前端猜测新收藏夹 ID。服务端标题、昵称、评论和标签一律用文本节点渲染。
+- 所有 `cloudError` 及评论加载错误先经统一友好映射；502/503/504、
+  `ResponseUnexpectedException`、重试耗尽、Connection/Timeout 和服务暂不可用
+  只显示“服务暂时不可用，请稍后重试”或评论专用提示，不把域名、请求路径、
+  重试次数、异常类名带进 toast、日志或可见文案。
+
+### 签到日历、单章下载、相关推荐与续传
+
+- 个人页签到卡把服务端 `record/dateArray/dateMiss` 归一成最近 21 天日历，
+  带周一至周日表头和日期范围；已签/奖励、今天和过去可补签日期有独立状态。补签必须先二次确认，只传完整
+  `YYYY-MM-DD` 给 `cloudCheckin`，补签成功不会把“今天”误标成已签。
+- 详情页章节列表为每章提供“下载本章”，调用 `downloadPhoto` 与上游
+  `download_photo()`；单章导出同样遵守当前 PDF/ZIP/长图设置，完成后把章节
+  路径合并到同本子书架条目，不覆盖该书架已有的其他章节。
+- 详情响应读取并净化上游 `related_list`，以横向封面卡展示；封面继续走本地
+  缓存与 `jmcomic.local`，点击卡片进入对应详情。
+- 下载队列保存在应用私有 `download_task.json`：每项完成后原子更新，已完成项
+  不再重放；进程被系统终止后，下次初始化会发出 `downloadStarted(resumed=true)`
+  并继续剩余项；下载页会显示紧凑的“已恢复上次任务，剩余 N 项”状态条，且随
+  每项处理更新。用户主动取消会删除任务文件，正常退出则保留任务。
+
+---
+
+## 通信协议
+
+### JS → Python
+
+```js
+Android.call('{"action":"search","query":"+MANA","type":"site","page":1}')
+```
+
+| action | 参数 | 说明 |
+|---|---|---|
+| `probe` | — | 依赖自检 |
+| `getConfig` | — | 读取配置 |
+| `setConfig` | `config` | 保存配置 |
+| `authStatus` | — | 读取账号登录状态（不返回 Cookie/JWT/密码） |
+| `authLogin` | `username`/`password`/`remember`/`savePassword` | 登录并保存安全会话 |
+| `authRefresh` | — | 校验登录态；有安全保存的密码时自动续登 |
+| `authLogout` | — | 退出登录并清除安全会话 |
+| `cloudProfile` | — | 当前账号资料；响应已剔除密码、Cookie、JWT、Token 等字段 |
+| `cloudDaily` | — | 每日签到活动与日历状态 |
+| `cloudCheckin` | `date`（可选，`YYYY-MM-DD`） | 签到/上游支持的补签；不自动重试 |
+| `cloudFavorites` | `page`/`folderId`/`orderBy` | 云端收藏夹及本子分页 |
+| `cloudFavoriteAdd` | `id`/`folderId` | 加入云端收藏；可同时放入已有文件夹 |
+| `cloudFavoriteRemove` | `id`/`folderId` | 取消云端收藏 |
+| `cloudFavoriteMove` | `id`/`folderId` | 把已收藏本子移动到具体收藏夹 |
+| `cloudFolderCreate` | `name` | 新建收藏夹；不自动重试 |
+| `cloudFolderRename` | `folderId`/`name` | 重命名收藏夹 |
+| `cloudFolderDelete` | `folderId` | 删除空收藏夹 |
+| `cloudWatch` | `page` | 服务端观看历史 |
+| `cloudWatchRemove` | `id` | 删除一条服务端观看历史 |
+| `cloudTracking` | `page` | 服务端追更列表 |
+| `cloudTrackingStatus` | `id` | 查询系列追更状态 |
+| `cloudTrackingToggle` | `id` | 切换追更状态；不自动重试 |
+| `cloudLike` | `id` | 切换本子点赞状态；结果可能带回 `liked`/`type`；不自动重试 |
+| `cloudFavoriteTags` | — | 读取收藏标签 |
+| `cloudUpdateFavoriteTags` | `tags`/`tagAction` | 添加或移除收藏标签；`tagAction=add\|remove` |
+| `cloudCommentAdd` | `id`/`comment`/`replyTo`/`spoiler` | 发表评论或回复；不自动重试 |
+| `cloudCommentDelete` | `commentId`/`albumId` | 删除自己的评论；不自动重试 |
+| `search` | `query`/`type`/`page`/`order`/`time`/`category`/`subCategory`/`year`/`month` | 搜索（筛选可选） |
+| `latest` | `page` | 最新更新分页列表 |
+| `weekCatalog` | — | 每周必看期数与分栏目录 |
+| `week` | `categoryId`/`weekType`/`page` | 某一期每周必看列表 |
+| `serialization` | `date`/`serType`/`page` | 每周连载更新（日期 0 或 1–7） |
+| `hotTags` | — | 官方热门标签 |
+| `detail` | `id` | 查详情 |
+| `download` | `ids` | 批量下载 |
+| `downloadPhoto` | `id`/`photoId`/`title`/`albumTitle` | 单章下载，完成项合并进同本子书架条目 |
+| `cancel` | — | 取消下载 |
+| `openDir` | — | 仅把下载目录写进日志 |
+| `library` | — | 书架列表 |
+| `libraryMigrate` | — | 递归扫描当前下载目录与 `.online` 缓存，重建/补全书架索引 |
+| `libraryView` | `id` | 观看（图片→App 内阅读器；其它→系统应用） |
+| `libraryOpen` | `id` | 用系统应用打开导出文件（PDF/ZIP） |
+| `libraryDelete` | `id` | 删除本子及其文件 |
+| `history` | `limit` | 读取观看记录与合并后的阅读进度 |
+| `historyRemove` | `id` | 删除一条观看记录 |
+| `historyClear` | — | 只清空观看记录，保留收藏、进度、兴趣与下载 |
+| `feed` | `reset`/`seq` | 获取发现推荐流；`reset:true` 重建候选池 |
+
+### Python → JS
+
+统一是 `window.jmOnEvent(json)`，事件类型见
+[android_bridge.py 头部注释](app/src/main/python/android_bridge.py)。
+
+---
+
+## 验证脚本（不需要真机）
+
+`tools/` 下这几个脚本用「模拟 Android 条件」在 PC 上跑通关键路径，
+改动后建议都跑一遍：
+
+| 脚本 | 验证内容 |
+|---|---|
+| `verify_apk_layout.py` | 按 APK 的**扁平模块布局**验证 `android_bridge` 能初始化 |
+| `verify_android_image_codec.py` | 屏蔽 PIL 的 WebP 后，平台解码兜底能否让 jmcomic 解密出图 |
+| `verify_android_download.py` | **整本下载**端到端（50 张图全部有效、0 损坏） |
+| `verify_android_pdf.py` | 占位 curl_cffi + 无 pikepdf 下能否产出 PDF |
+| `verify_progress_downloader.py` | 图片级进度回调（计数 / 节流 / 收尾补 100%） |
+| `make_android_wheels.py` | 生成两个本地 wheel（改依赖后需重跑） |
+
+```bat
+python tools\make_android_wheels.py
+python tools\verify_apk_layout.py
+python tools\verify_android_image_codec.py
+python tools\verify_android_download.py
+python tools\verify_android_pdf.py
+```
+
+---
+
+## 后续可做的增强
+
+1. **SAF 选目录**：`ACTION_OPEN_DOCUMENT_TREE` + `DocumentFile`，让用户自选下载位置。
+2. **封面预览**：`client.download_album_cover()` + 本地图片展示。
+3. **登录 / 收藏夹**：jmcomic 支持 `client.login()`，可加账号面板。
+4. **release 签名 + 混淆**：发布上架前必做。
+
+---
+
+## 常见构建问题
+
+### `buildPython` 找不到 Python
+
+Chaquopy 需要构建机上的 Python 3.11（用于编译 `.pyc`）。在 `app/build.gradle` 显式指定：
+
+```groovy
+chaquopy {
+    defaultConfig {
+        buildPython("C:/Users/你的用户名/AppData/Local/Programs/Python/Python311/python.exe")
+    }
+}
+```
+
+### 下载 Maven 依赖失败
+
+`settings.gradle` 已内置阿里云镜像（在 `google()` / `mavenCentral()` 之前）。
+如仍失败，挂代理。
+
+### cmdline-tools 下载链接 404
+
+Google 的 `commandlinetools-win-<版本>_latest.zip` 文件名会变，
+到 <https://developer.android.com/studio#command-line-tools-only> 取最新链接，
+替换 `build_apk.ps1` 里的 `$CmdlineUrl`。
+
+### 改了 `android_bridge.py` 里的模块导入
+
+Chaquopy 的 `srcDir("../../core")` 是把 **`core` 目录本身**当 Python 源码根，
+所以 APK 里 `jm_service` 是**顶层模块**，**不是** `core.jm_service`。
+`android_bridge.py` 已做两种布局的兼容导入，新增模块时注意同样处理。
+
+### 构建成功但 App 里提示 Python 初始化失败
+
+App 的【运行日志】会直接显示 traceback。要看更底层的信息：
+
+```bat
+.toolchain\android-sdk\platform-tools\adb.exe logcat -s python.stdout python.stderr JMComicGUI
+```

@@ -1,0 +1,4 @@
+jmcomic==2.7.16
+pillow==11.0.0
+pycryptodome==3.21.0
+PyYAML==6.0.3

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 墨巷书屋 · 夜读：深墨青底 + 松烟绿，系统栏跟随深色 -->
+    <style name="Theme.JMComicGUI" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/bg_root</item>
+        <item name="android:statusBarColor">@color/bg_root</item>
+        <item name="android:navigationBarColor">@color/rail</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorOnPrimary">@color/ink</item>
+        <item name="colorSurface">@color/bg_card</item>
+        <item name="colorOnSurface">@color/fg_text</item>
+    </style>
+</resources>

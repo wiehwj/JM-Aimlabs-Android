@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 Android WebView 的「墨巷书屋 · 夜读」深色主题一致 -->
+    <color name="bg_root">#0D1210</color>
+    <color name="bg_surface">#151C18</color>
+    <color name="bg_card">#19211D</color>
+    <color name="bg_card2">#222C26</color>
+    <color name="bg_input">#0F1512</color>
+    <color name="fg_text">#F2EADB</color>
+    <color name="fg_muted">#A7B0A6</color>
+    <color name="primary">#8FCAAE</color>
+    <color name="primary_dk">#6FAD91</color>
+    <color name="primary_lt">#B9E4CF</color>
+    <color name="accent">#8FB0C8</color>
+    <color name="success">#7FC8A4</color>
+    <color name="warning">#E0B76E</color>
+    <color name="danger">#E08B7E</color>
+    <color name="border">#2A332D</color>
+    <color name="rail">#090E0B</color>
+    <color name="paper">#F2EADB</color>
+    <color name="ink">#0C1410</color>
+</resources>

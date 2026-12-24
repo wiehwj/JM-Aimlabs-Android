@@ -1,0 +1,10 @@
+# Copy this file to local.properties on a development workstation.
+# Prefer CI environment variables for automated builds:
+#   JM_ANDROID_SIGNING_STORE
+#   JM_ANDROID_SIGNING_STORE_PASSWORD
+#   JM_ANDROID_SIGNING_KEY_ALIAS
+#   JM_ANDROID_SIGNING_KEY_PASSWORD
+storeFile=signing/aimlabs-release.keystore
+storePassword=replace-me
+keyAlias=replace-me
+keyPassword=replace-me

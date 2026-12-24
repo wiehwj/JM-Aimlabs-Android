@@ -1,0 +1,20 @@
+pluginManagement {
+    repositories {
+        // Use publisher-controlled repositories by default. Mirrors may be
+        // enabled explicitly by an init script on a restricted network.
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "JMComicGUI"
+include ":app"

@@ -1,0 +1,15 @@
+// 顶层构建脚本：只声明插件版本，不在这里 apply
+//
+// 版本组合说明（已按 Chaquopy 16.1 的要求挑选）：
+//   * Chaquopy 16.1 支持 Python 3.8-3.13，AGP 7.0 - 8.13，minSdk >= 24
+//   * AGP 8.x 需要 JDK 17
+//   * Gradle 8.7 + AGP 8.5.2 是经过大量验证的稳定组合
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+    id 'com.chaquo.python' version '16.1.0' apply false
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+}

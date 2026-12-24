@@ -1,0 +1,201 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'com.chaquo.python'
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+}
+
+// .toolchain/python311 is prepared by build_apk.ps1.  A command-line
+// override is still accepted for machines that keep Python 3.11 elsewhere.
+def chaquopyBuildPython = project.findProperty('chaquopy.buildPython')
+if (!chaquopyBuildPython) {
+    def bundledPython = rootProject.file('.toolchain/python311/python.exe')
+    chaquopyBuildPython = bundledPython.exists()
+            ? bundledPython.absolutePath
+            : 'python'
+}
+
+// Signing material is local-only.  CI/developers inject it through environment
+// variables; a workstation keeps it in the ignored signing/local.properties.
+// No private key or password belongs in a Git commit.
+def signingProperties = new Properties()
+def signingPropertiesFile = rootProject.file('signing/local.properties')
+if (signingPropertiesFile.isFile()) {
+    signingPropertiesFile.withInputStream { signingProperties.load(it) }
+}
+def signingSetting = { String key, String environmentName ->
+    def fromEnvironment = System.getenv(environmentName)
+    if (fromEnvironment != null && fromEnvironment.trim()) {
+        return fromEnvironment.trim()
+    }
+    def value = signingProperties.getProperty(key)
+    if (value == null || !value.trim()) {
+        throw new GradleException(
+            "Missing Android signing setting ${key}. Set ${environmentName} " +
+            "or create ignored android/signing/local.properties.")
+    }
+    return value.trim()
+}
+def stableKeystorePath = signingSetting(
+    'storeFile', 'JM_ANDROID_SIGNING_STORE')
+def stableKeystore = rootProject.file(stableKeystorePath)
+if (!stableKeystore.isFile()) {
+    throw new GradleException(
+        "Android signing keystore not found: ${stableKeystore}")
+}
+def stableStorePassword = signingSetting(
+    'storePassword', 'JM_ANDROID_SIGNING_STORE_PASSWORD')
+def stableKeyAlias = signingSetting(
+    'keyAlias', 'JM_ANDROID_SIGNING_KEY_ALIAS')
+def stableKeyPassword = signingSetting(
+    'keyPassword', 'JM_ANDROID_SIGNING_KEY_PASSWORD')
+// The release artifact defaults to arm64.  Emulator validation can opt into
+// x86_64 without rewriting this file:
+//   gradlew assembleDebug -PandroidAbi=x86_64
+def selectedAbi = (project.findProperty('androidAbi') ?: 'arm64-v8a').toString()
+if (!(selectedAbi in ['arm64-v8a', 'x86_64'])) {
+    throw new GradleException("Unsupported androidAbi: ${selectedAbi}")
+}
+def androidRequirementsLock = selectedAbi == 'arm64-v8a'
+        ? '../requirements-android-arm64-v8a.lock.txt'
+        : '../requirements-android-x86_64.lock.txt'
+
+android {
+    namespace 'com.jmcomic.gui'
+    compileSdk 34
+
+    signingConfigs {
+        stable {
+            storeFile stableKeystore
+            storePassword stableStorePassword
+            keyAlias stableKeyAlias
+            keyPassword stableKeyPassword
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.jmcomic.gui"
+        minSdk 24
+        targetSdk 34
+        versionCode 26
+        versionName "4.0.0"
+
+        // Python 解释器是原生组件，必须显式声明 ABI。
+        //   arm64-v8a : 现在的真机
+        //   x86_64    : 模拟器
+        // 只要 arm64 可以把包再压小一截（去掉 x86_64）。
+        ndk {
+            abiFilters selectedAbi
+        }
+
+        // 可选的并行调试包：-PappIdSuffix=.paginationtest
+        // 用于在保留手机上正式安装包及其数据时单独安装测试副本。
+        if (project.hasProperty('appIdSuffix')) {
+            applicationIdSuffix project.property('appIdSuffix')
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.stable
+        }
+        release {
+            signingConfig signingConfigs.stable
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packagingOptions {
+        resources {
+            excludes += [
+                    'META-INF/*.kotlin_module',
+                    'META-INF/DEPENDENCIES',
+            ]
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        // 与构建机 Python 同小版本，.pyc 预编译才能生效
+        version = "3.11"
+        // 构建机上用来编译 .pyc 的 Python。
+        // 优先使用 build_apk.ps1 准备的 Windows 原生 Python 3.11；
+        // MSYS 的 3.14 会生成 bin/ 虚拟环境，Chaquopy 无法启动它。
+        buildPython(chaquopyBuildPython)
+
+        pip {
+            // ------------------------------------------------------------------
+            // curl_cffi 在 Android 上的处理（重要）
+            //
+            // jmcomic 的 __init__ 会导入 jm_async_client，而后者在
+            // **模块级**执行 `from curl_cffi.requests import AsyncSession`；
+            // 同时 pip 会解析传递依赖（jmcomic 硬依赖 curl-cffi）。
+            // 但 Chaquopy 的 Android 仓库里没有 curl_cffi，也没有 Android wheel，
+            // pip 会退化成源码编译并失败（C 扩展 + libcurl + cffi）。
+            //
+            // 解决办法：装一个纯 Python 占位包（tools/make_curl_cffi_stub_wheel.py
+            // 生成的 wheel）。它让 pip 依赖满足、让 `import jmcomic` 通过，
+            // 同时 __is_stub__ = True 会让 core.jm_service 自动改用 requests 后端。
+            // ------------------------------------------------------------------
+            // 注意：Chaquopy 的相对路径是相对 **app 模块目录**（android/app/）
+            // 解析的，不是 Gradle 工程根目录，所以这里要写 ../
+            install "../chaquopy-wheels/curl_cffi-0.16.3-py3-none-any.whl"
+
+            // ------------------------------------------------------------------
+            // PDF 导出：用本地重打包的 img2pdf（同样由 tools/make_android_wheels.py 生成）
+            //
+            // 官方 img2pdf 的 METADATA 声明 Requires-Dist: pikepdf，
+            // 而 pikepdf 没有 Android 原生包 → pip 会去编译并失败。
+            // 但 pikepdf 在运行时是**可选**的：img2pdf 内部 try/except 导入它，
+            // 缺失时自动使用内置 internal 引擎（jmcomic 的注释也写明
+            // “pikepdf 仅在加密 pdf 时需要”）。
+            // 所以本地 wheel 只是把依赖声明改成符合 Android 实际情况（只留 Pillow），
+            // img2pdf 源码一行未改。
+            // ------------------------------------------------------------------
+            install "../chaquopy-wheels/img2pdf-0.6.3-py3-none-any.whl"
+
+            // ------------------------------------------------------------------
+            // 真正需要的东西。jmcomic 2.7.11+ 已内置原先的外部 commonX 工具；
+            // zhconv / pycryptodome / pyyaml 无子依赖，requests 的依赖
+            // （urllib3 / certifi / idna / charset_normalizer）由 pip 解析。
+            //
+            // 【不要装 pikepdf / py7zr / pyzipper / psutil】——没有 Android 原生包。
+            //   7z / 加密压缩包 等进阶插件因此不可用；folder / zip / long / pdf 正常。
+            // ------------------------------------------------------------------
+            // Exact release lock; every direct and transitive requirement is
+            // pinned, including Chaquopy's native-support packages. Disable
+            // dependency resolution so pip cannot silently add anything not
+            // present in the reviewed lock.
+            options "--no-index", "--no-deps"
+            install("-r", androidRequirementsLock)
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            // 复用仓库根目录下平台无关的业务内核（jm_service.py / jm_progress.py）
+            // 注意：srcDir 把 core 目录本身作为源码根，APK 里是顶层模块名
+            srcDir("../../core")
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+}
