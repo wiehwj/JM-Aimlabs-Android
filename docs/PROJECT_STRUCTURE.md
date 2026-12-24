@@ -28,8 +28,7 @@ JM-Aimlabs-Android/
 ├── .github/workflows/ci.yml         源码、Python 与 JavaScript 检查
 ├── README.md                        仓库主页
 ├── DEVELOPING.md                    开发者构建与验证入口
-├── SECURITY.md                      安全说明
-└── AGENTS.md                        Agent 协作规则与对话总结
+└── SECURITY.md                      安全说明
 ```
 
 ## Android 工程
