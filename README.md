@@ -70,6 +70,11 @@ WebView，业务内核使用 Chaquopy Python，并基于
   </tr>
 </table>
 
+详情页的两枚圆形互动按钮采用果冻反馈：点赞爱心为红色、本地收藏为黄色。
+按下时圆钮横向压扁，松手用弹簧曲线回弹并轻微抖动；成功后图标变为实心并放大
+回弹，外圈扩散一道细环，八颗小粒子沿圆周散开后淡出。开启“减少动态效果”时
+只保留颜色与填充变化，不播放弹性动画。
+
 ## 界面预览
 
 <p align="center">
@@ -96,6 +101,12 @@ WebView，业务内核使用 Chaquopy Python，并基于
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/assets/screenshots/detail-jelly.png" width="210" alt="红色果冻爱心与黄色果冻收藏">
+  <br>
+  <sub><b>红色果冻爱心 / 黄色果冻收藏</b></sub>
+</p>
 
 ## 下载与安装
 

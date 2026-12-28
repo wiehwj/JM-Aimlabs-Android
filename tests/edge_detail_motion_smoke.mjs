@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -9,6 +9,9 @@ const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const port = 9344;
 const profile = mkdtempSync(join(tmpdir(), 'jm-detail-motion-'));
 const index = resolve('android/app/src/main/assets/index.html');
+const screenshotDir = process.env.JM_DETAIL_JELLY_SCREENSHOT_DIR
+    ? resolve(process.env.JM_DETAIL_JELLY_SCREENSHOT_DIR) : '';
+if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
 const child = spawn(edge, [
     '--headless=new',
     `--remote-debugging-port=${port}`,
@@ -76,6 +79,12 @@ class Cdp {
         }
         return result.result ? result.result.value : undefined;
     }
+}
+
+async function captureJellyScreenshot(name) {
+    if (!screenshotDir) return;
+    const result = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(screenshotDir, name), Buffer.from(result.data, 'base64'));
 }
 
 const mockBridge = `
@@ -523,6 +532,250 @@ try {
         true);
     await cdp.evaluate("window.__failLike = false");
 
+    assert.equal(await cdp.evaluate(
+        "getComputedStyle(document.documentElement).getPropertyValue('--motion-jelly').trim()"),
+    '760ms');
+    const jellyShape = await cdp.evaluate(`(() => {
+        return ['btn-detail-cloud-like', 'btn-detail-favorite'].map((id) => {
+            const button = document.getElementById(id);
+            const ring = button.querySelector('.detail-jelly-ring');
+            const dots = Array.from(button.querySelectorAll('.detail-jelly-burst i'));
+            const br = button.getBoundingClientRect();
+            return {
+                id,
+                className: button.className,
+                width: br.width,
+                height: br.height,
+                ring: !!ring,
+                dots: dots.length,
+                angles: dots.map((dot) => dot.style.getPropertyValue('--a').trim()),
+                ringPointer: ring ? getComputedStyle(ring).pointerEvents : '',
+                dotPointer: dots.length ? getComputedStyle(dots[0]).pointerEvents : '',
+                iconCount: button.querySelectorAll('.detail-circle-icon svg').length,
+                iconBackdrop: getComputedStyle(button.querySelector('svg')).backdropFilter
+            };
+        });
+    })()`);
+    const expectedAngles = ['0deg', '45deg', '90deg', '135deg',
+        '180deg', '225deg', '270deg', '315deg'];
+    for (const jelly of jellyShape) {
+        assert(jelly.className.includes('detail-jelly-btn'), JSON.stringify(jelly));
+        assert.equal(jelly.width, 56, JSON.stringify(jelly));
+        assert.equal(jelly.height, 56, JSON.stringify(jelly));
+        assert.equal(jelly.ring, true, JSON.stringify(jelly));
+        assert.equal(jelly.dots, 8, JSON.stringify(jelly));
+        assert.deepEqual(jelly.angles, expectedAngles, JSON.stringify(jelly));
+        assert.equal(jelly.ringPointer, 'none', JSON.stringify(jelly));
+        assert.equal(jelly.dotPointer, 'none', JSON.stringify(jelly));
+        assert.equal(jelly.iconCount, 1, JSON.stringify(jelly));
+        assert.equal(jelly.iconBackdrop, 'none', JSON.stringify(jelly));
+    }
+
+    // Real press-and-release: squash to (1.14,.82), then the spring wobbles
+    // around 1 and settles. touchCancel avoids sending a like/favorite call.
+    for (const id of ['btn-detail-cloud-like', 'btn-detail-favorite']) {
+        await cdp.evaluate(`document.getElementById(${JSON.stringify(id)})
+            .scrollIntoView({ block: 'center' })`);
+        await sleep(180);
+        const center = await cdp.evaluate(`(() => {
+            const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();
+            return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        })()`);
+        const callsBeforePress = await cdp.evaluate(
+            "JSON.stringify(window.__calls.map((x) => x.action))");
+        await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved', x: center.x, y: center.y,
+        });
+        await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mousePressed', x: center.x, y: center.y,
+            button: 'left', buttons: 1, clickCount: 1,
+        });
+        await sleep(165);
+        const pressed = await cdp.evaluate(`(() => {
+            const b = document.getElementById(${JSON.stringify(id)});
+            const st = getComputedStyle(b);
+            const m = new DOMMatrixReadOnly(st.transform === 'none'
+                ? 'matrix(1,0,0,1,0,0)' : st.transform);
+            return {
+                a: m.a, d: m.d, active: b.matches(':active'),
+                background: st.backgroundColor
+            };
+        })()`);
+        assert.equal(pressed.active, true, JSON.stringify({ id, pressed }));
+        assert(Math.abs(pressed.a - 1.14) < .035 &&
+            Math.abs(pressed.d - .82) < .035, JSON.stringify({ id, pressed }));
+        // Drag off before releasing so :active clears without firing a click.
+        await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved', x: 2, y: 2, button: 'left', buttons: 1,
+        });
+        await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseReleased', x: 2, y: 2,
+            button: 'left', buttons: 0, clickCount: 1,
+        });
+        const rebound = await cdp.evaluate(`new Promise((resolve) => {
+            const b = document.getElementById(${JSON.stringify(id)});
+            const out = [];
+            const start = performance.now();
+            function frame(now) {
+                const t = getComputedStyle(b).transform;
+                const m = new DOMMatrixReadOnly(t === 'none'
+                    ? 'matrix(1,0,0,1,0,0)' : t);
+                out.push({ t: now - start, a: m.a, d: m.d });
+                if (now - start < 1000) {
+                    requestAnimationFrame(frame);
+                } else {
+                    const ys = out.slice(1).map((x) => x.a);
+                    resolve({
+                        count: out.length,
+                        max: Math.max.apply(null, ys),
+                        min: Math.min.apply(null, ys),
+                        last: out[out.length - 1],
+                        first: out[1] || out[0]
+                    });
+                }
+            }
+            requestAnimationFrame(frame);
+        })`);
+        assert(rebound.count > 20, JSON.stringify({ id, rebound }));
+        assert(rebound.max > 1.005 && rebound.min < .995,
+            JSON.stringify({ id, rebound }));
+        assert(Math.abs(rebound.last.a - 1) < .02 &&
+            Math.abs(rebound.last.d - 1) < .02,
+            JSON.stringify({ id, rebound }));
+        assert.equal(
+            await cdp.evaluate("JSON.stringify(window.__calls.map((x) => x.action))"),
+            callsBeforePress, 'press cancel must not call a backend action for ' + id);
+    }
+
+    const likeBaseBackground = await cdp.evaluate(
+        "getComputedStyle(document.getElementById('btn-detail-cloud-like')).backgroundColor");
+    const favoriteBaseBackground = await cdp.evaluate(
+        "getComputedStyle(document.getElementById('btn-detail-favorite')).backgroundColor");
+    const rgb = (value) => value.replace(/\s+/g, '');
+
+    await cdp.evaluate("document.getElementById('btn-detail-cloud-like').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('btn-detail-cloud-like').classList.contains('is-liked') && " +
+            "document.getElementById('btn-detail-cloud-like').classList.contains('is-like-success')"),
+        'jelly like success state');
+    await sleep(180);
+    await captureJellyScreenshot('detail-jelly-like.png');
+    await sleep(200);
+    const jellyLike = await cdp.evaluate(`(() => {
+        const b = document.getElementById('btn-detail-cloud-like');
+        const ring = b.querySelector('.detail-jelly-ring');
+        const dots = Array.from(b.querySelectorAll('.detail-jelly-burst i'));
+        const bs = getComputedStyle(b);
+        const is = getComputedStyle(b.querySelector('.detail-circle-icon'));
+        const fs = getComputedStyle(b.querySelector('.detail-circle-icon svg'));
+        return {
+            background: bs.backgroundColor,
+            color: bs.color,
+            fill: fs.fill,
+            iconPop: is.animationName,
+            iconPopDuration: is.animationDuration,
+            ringName: getComputedStyle(ring).animationName,
+            ringDuration: getComputedStyle(ring).animationDuration,
+            ringBorder: getComputedStyle(ring).borderTopColor,
+            dotNames: dots.map((d) => getComputedStyle(d).animationName),
+            dotDur: getComputedStyle(dots[0]).animationDuration,
+            dotColors: dots.map((d) => getComputedStyle(d).backgroundColor)
+        };
+    })()`);
+    assert.equal(rgb(jellyLike.background), 'rgb(224,139,126)', JSON.stringify(jellyLike));
+    assert.equal(rgb(jellyLike.color), 'rgb(13,18,16)', JSON.stringify(jellyLike));
+    assert.equal(rgb(jellyLike.fill), 'rgb(13,18,16)', JSON.stringify(jellyLike));
+    assert.equal(jellyLike.iconPop, 'lj-pop', JSON.stringify(jellyLike));
+    assert.equal(jellyLike.iconPopDuration, '0.7s', JSON.stringify(jellyLike));
+    assert.equal(jellyLike.ringName, 'lj-ring', JSON.stringify(jellyLike));
+    assert.equal(jellyLike.ringDuration, '0.6s', JSON.stringify(jellyLike));
+    assert.equal(rgb(jellyLike.ringBorder), 'rgb(224,139,126)', JSON.stringify(jellyLike));
+    assert(jellyLike.dotNames.every((name) => name === 'lj-fly'),
+        JSON.stringify(jellyLike));
+    assert.equal(jellyLike.dotDur, '0.62s', JSON.stringify(jellyLike));
+    assert.equal(rgb(jellyLike.dotColors[0]), 'rgb(224,139,126)',
+        JSON.stringify(jellyLike));
+    assert.equal(rgb(jellyLike.dotColors[1]), 'rgb(224,183,110)',
+        JSON.stringify(jellyLike));
+    assert.equal(rgb(jellyLike.dotColors[2]), 'rgb(143,176,200)',
+        JSON.stringify(jellyLike));
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('btn-detail-cloud-like').classList.contains('is-like-success') && " +
+            "!document.getElementById('btn-detail-cloud-like').disabled"),
+        'jelly like success animation completes');
+    assert.equal(await cdp.evaluate(
+        "getComputedStyle(document.querySelector('#btn-detail-cloud-like .detail-jelly-ring')).animationName"),
+    'none');
+    await cdp.evaluate("document.getElementById('btn-detail-cloud-like').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__mock.liked === false && " +
+            "!document.getElementById('btn-detail-cloud-like').classList.contains('is-liked') && " +
+            "!document.getElementById('btn-detail-cloud-like').disabled"),
+        'jelly unlike returns idle');
+    await sleep(380);
+    assert.equal(
+        await cdp.evaluate(
+            "getComputedStyle(document.getElementById('btn-detail-cloud-like')).backgroundColor"),
+        likeBaseBackground);
+
+    await cdp.evaluate("document.getElementById('btn-detail-favorite').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('btn-detail-favorite').classList.contains('fav-active') && " +
+            "document.getElementById('btn-detail-favorite').classList.contains('is-favorite-success')"),
+        'jelly favorite success state');
+    await sleep(180);
+    await captureJellyScreenshot('detail-jelly-favorite.png');
+    await sleep(200);
+    const jellyFavorite = await cdp.evaluate(`(() => {
+        const b = document.getElementById('btn-detail-favorite');
+        const ring = b.querySelector('.detail-jelly-ring');
+        const dots = Array.from(b.querySelectorAll('.detail-jelly-burst i'));
+        const bs = getComputedStyle(b);
+        const is = getComputedStyle(b.querySelector('.detail-circle-icon'));
+        const fs = getComputedStyle(b.querySelector('.detail-circle-icon svg'));
+        return {
+            background: bs.backgroundColor,
+            color: bs.color,
+            fill: fs.fill,
+            iconPop: is.animationName,
+            ringName: getComputedStyle(ring).animationName,
+            ringBorder: getComputedStyle(ring).borderTopColor,
+            dotNames: dots.map((d) => getComputedStyle(d).animationName),
+            dotColors: dots.map((d) => getComputedStyle(d).backgroundColor)
+        };
+    })()`);
+    assert.equal(rgb(jellyFavorite.background), 'rgb(216,177,111)', JSON.stringify(jellyFavorite));
+    assert.equal(rgb(jellyFavorite.color), 'rgb(13,18,16)', JSON.stringify(jellyFavorite));
+    assert.equal(rgb(jellyFavorite.fill), 'rgb(13,18,16)', JSON.stringify(jellyFavorite));
+    assert.equal(jellyFavorite.iconPop, 'lj-pop', JSON.stringify(jellyFavorite));
+    assert.equal(jellyFavorite.ringName, 'lj-ring', JSON.stringify(jellyFavorite));
+    assert.equal(rgb(jellyFavorite.ringBorder), 'rgb(216,177,111)', JSON.stringify(jellyFavorite));
+    assert(jellyFavorite.dotNames.every((name) => name === 'lj-fly'),
+        JSON.stringify(jellyFavorite));
+    assert.equal(rgb(jellyFavorite.dotColors[0]), 'rgb(216,177,111)',
+        JSON.stringify(jellyFavorite));
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('btn-detail-favorite').classList.contains('is-favorite-success') && " +
+            "!document.getElementById('btn-detail-favorite').disabled"),
+        'jelly favorite success animation completes');
+    await cdp.evaluate("document.getElementById('btn-detail-favorite').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__mock.favorite === false && " +
+            "!document.getElementById('btn-detail-favorite').classList.contains('fav-active') && " +
+            "!document.getElementById('btn-detail-favorite').disabled"),
+        'jelly unfavorite returns idle');
+    await sleep(380);
+    assert.equal(
+        await cdp.evaluate(
+            "getComputedStyle(document.getElementById('btn-detail-favorite')).backgroundColor"),
+        favoriteBaseBackground);
+
     // 减少动态效果：无弹性类，状态直接切换；评论面板立即显示/关闭。
     await cdp.send('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
@@ -564,6 +817,26 @@ try {
     assert.equal(reducedLikeState.pressing, false);
     assert.equal(reducedLikeState.success, false);
     assert.notEqual(reducedLikeState.background, baseBackground);
+    assert.equal(rgb(reducedLikeState.background), 'rgb(224,139,126)',
+        JSON.stringify(reducedLikeState));
+    const reducedJellyMotion = await cdp.evaluate(`(() => {
+        const button = document.getElementById('btn-detail-cloud-like');
+        button.classList.add('is-like-success');
+        const ring = button.querySelector('.detail-jelly-ring');
+        const dot = button.querySelector('.detail-jelly-burst i');
+        const result = {
+            button: getComputedStyle(button).animationName,
+            icon: getComputedStyle(button.querySelector('.detail-circle-icon')).animationName,
+            ring: getComputedStyle(ring).animationName,
+            dot: getComputedStyle(dot).animationName,
+            transform: getComputedStyle(button).transform
+        };
+        button.classList.remove('is-like-success');
+        return result;
+    })()`);
+    for (const [key, value] of Object.entries(reducedJellyMotion)) {
+        assert.equal(value, 'none', JSON.stringify({ key, value, reducedJellyMotion }));
+    }
     const reducedUnlikeBefore = await cdp.evaluate(
         "window.__calls.filter((x) => x.action === 'cloudLike').length");
     const reducedUnlike = await cdp.evaluate(`(() => {
@@ -597,6 +870,8 @@ try {
             "getComputedStyle(document.getElementById('btn-detail-cloud-like')).backgroundColor"),
         baseBackground);
 
+    const favoriteCallsBeforeReduced = await cdp.evaluate(
+        "window.__calls.filter((x) => x.action === 'favoriteToggle').length");
     const favImmediate = await cdp.evaluate(`(() => {
         const button = document.getElementById('btn-detail-favorite');
         button.click(); button.click();
@@ -605,7 +880,7 @@ try {
             pressing: button.classList.contains('is-favorite-pressing')
         };
     })()`);
-    assert.equal(favImmediate.calls, 1);
+    assert.equal(favImmediate.calls, favoriteCallsBeforeReduced + 1);
     assert.equal(favImmediate.pressing, false);
     await waitFor(
         () => cdp.evaluate(
@@ -613,6 +888,9 @@ try {
             "document.getElementById('btn-detail-favorite').getAttribute('aria-pressed') === 'true'"),
         'reduced favorite state');
     await sleep(180);
+    assert.equal(rgb(await cdp.evaluate(
+        "getComputedStyle(document.getElementById('btn-detail-favorite')).backgroundColor")),
+    'rgb(216,177,111)', 'reduced-motion favorite keeps the yellow selected fill');
     assert.equal(await cdp.evaluate(
         "document.getElementById('btn-detail-favorite').classList.contains('is-favorite-success')"),
         false);
@@ -625,7 +903,7 @@ try {
             canceling: button.classList.contains('is-favorite-cancel')
         };
     })()`);
-    assert.equal(reducedUnfavorite.calls, 2);
+    assert.equal(reducedUnfavorite.calls, favoriteCallsBeforeReduced + 2);
     assert.equal(reducedUnfavorite.pressing, false);
     assert.equal(reducedUnfavorite.canceling, false);
     await waitFor(

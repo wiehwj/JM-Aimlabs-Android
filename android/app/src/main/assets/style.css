@@ -79,6 +79,7 @@ html { color-scheme: dark; }
     --motion-press: 140ms;     /* 快速按压反馈 */
     --motion-state: 240ms;     /* 普通状态切换 */
     --motion-success: 420ms;   /* 点赞 / 收藏等成功回弹 */
+    --motion-jelly: 760ms;     /* 果冻点赞：覆盖 0.7s 回弹与 0.62s 粒子飞散 */
     --motion-sheet: 350ms;     /* 底部面板 / 弹层入场 */
     --motion-sheet-out: 220ms; /* 底部面板 / 弹层退场 */
     --motion-page: 220ms;      /* 页面切换 */
@@ -4004,52 +4005,139 @@ label.switch input:checked + .track { background: var(--copper); }
 .detail-circle-btn:not(:disabled):active { transform: scale(.94); }
 .detail-circle-btn:disabled { cursor: default; }
 .detail-circle-btn:disabled:not(.is-liked):not(.fav-active):not(.is-like-pressing):not(.is-like-canceling):not(.is-favorite-pressing):not(.is-favorite-success):not(.is-favorite-cancel) { opacity: .45; }
-.detail-like-btn.is-liked {
-    background: var(--danger-fill);
-    border-color: var(--danger);
-    color: #fff6f4;
+/* ------------------------------------------------------------------
+   果冻点赞（Jelly Like）· 导入自 dsh-design-studio/assets/motion/like-jelly.html
+   的 data-comp 样式与结构；尺寸按详情圆钮 56px 缩放，颜色映射到墨巷夜读。
+   ------------------------------------------------------------------ */
+/* 果冻点赞 · 纯 CSS。颜色读设计变量：--color-surface / --color-text / --color-muted / --color-danger */
+.detail-jelly-btn {
+    --lj-size: 56px;
+    --lj-like: var(--danger);
+    --lj-fill: var(--danger);
+    --lj-ink: var(--ink);
+    --lj-burst-near: -23px;
+    --lj-burst-far: -50px;
+    --lj-spring: linear(0,.07,.245,.475,.716,.931,1.1,1.212,1.267,1.272,1.239,1.184,1.118,1.054,.999,.958,.934,.925,.928,.94,.956,.975,.992,1.005,1.015,1.02,1.021,1.019,1.015,1.01,1.005,1.001,.997,.995,.994,.994,.995,.996,.998,.999,1);
+    position: relative;
+    overflow: visible;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10),
+                0 0 0 .5px var(--glass-line),
+                0 2px 4px rgba(0, 0, 0, .18),
+                0 14px 30px -10px rgba(0, 0, 0, .42);
+    transition: transform .9s var(--lj-spring),
+                background-color .35s,
+                color .35s,
+                border-color .35s,
+                box-shadow .35s;
 }
-.detail-like-btn.is-liked .detail-circle-icon svg { fill: currentColor; }
-.detail-favorite-btn.fav-active {
-    background: var(--selected);
-    border-color: var(--copper);
-    color: var(--copper-lt);
+.detail-favorite-btn.detail-jelly-btn {
+    --lj-like: var(--gold);
+    --lj-fill: var(--gold);
+    --lj-ink: var(--ink);
 }
-.detail-favorite-btn.fav-active .detail-circle-icon svg { fill: currentColor; }
-.detail-favorite-btn.fav-active::after {
-    opacity: .46;
-    transform: scale(1.13);
+.detail-jelly-btn:not(:disabled):active {
+    transform: scale(1.14, .82);
+    transition: transform .12s cubic-bezier(.3, 0, .5, 1),
+                background-color .35s,
+                color .35s;
 }
-.detail-circle-btn::after {
-    content: "";
+.detail-jelly-btn:focus-visible {
+    outline: 2px solid var(--lj-like);
+    outline-offset: 4px;
+}
+.detail-jelly-btn .detail-circle-icon {
+    position: relative;
+    z-index: 1;
+}
+.detail-jelly-btn .detail-circle-icon svg {
+    overflow: visible;
+    transition: fill .25s, stroke .25s;
+}
+.detail-jelly-btn.is-liked,
+.detail-jelly-btn.fav-active {
+    background: var(--lj-fill);
+    border-color: var(--lj-like);
+    color: var(--lj-ink);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3),
+                0 2px 4px rgba(0, 0, 0, .08),
+                0 16px 34px -10px color-mix(in srgb, var(--lj-like) 70%, transparent);
+}
+.detail-jelly-btn.is-liked .detail-circle-icon svg,
+.detail-jelly-btn.fav-active .detail-circle-icon svg { fill: currentColor; }
+.detail-jelly-btn.is-like-success .detail-circle-icon,
+.detail-jelly-btn.is-favorite-success .detail-circle-icon {
+    animation: lj-pop .7s var(--lj-spring);
+}
+.detail-jelly-btn .detail-jelly-ring {
     position: absolute;
-    inset: -2px;
-    border: 1px solid currentColor;
+    left: 50%;
+    top: 50%;
+    width: var(--lj-size);
+    height: var(--lj-size);
+    margin: calc(var(--lj-size) / -2) 0 0 calc(var(--lj-size) / -2);
+    border: 2px solid var(--lj-like);
     border-radius: 50%;
     opacity: 0;
-    transform: scale(.82);
     pointer-events: none;
+    z-index: 0;
 }
-.detail-like-btn.is-like-pressing {
-    animation: jm-like-circle var(--motion-success) var(--motion-spring-soft) both;
+.detail-jelly-btn.is-like-success .detail-jelly-ring,
+.detail-jelly-btn.is-favorite-success .detail-jelly-ring {
+    animation: lj-ring .6s cubic-bezier(.2, .8, .2, 1);
 }
-.detail-like-btn.is-like-pressing .detail-circle-icon {
-    animation: jm-like-icon var(--motion-success) var(--motion-spring-soft) both;
+.detail-jelly-btn .detail-jelly-burst {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    z-index: 2;
 }
-.detail-like-btn.is-like-success::after {
-    animation: jm-like-ring var(--motion-success) var(--motion-ease) both;
+.detail-jelly-btn .detail-jelly-burst i {
+    position: absolute;
+    left: -3px;
+    top: -3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--lj-like);
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(0) scale(1);
 }
-.detail-favorite-btn.is-favorite-pressing {
-    animation: jm-favorite-press var(--motion-press) var(--motion-spring-soft) both;
+.detail-jelly-btn .detail-jelly-burst i:nth-child(3n+2) {
+    background: var(--warning);
+    width: 4.5px;
+    height: 4.5px;
 }
-.detail-favorite-btn.is-favorite-success {
-    animation: jm-favorite-jump var(--motion-success) var(--motion-spring-soft) both;
+.detail-jelly-btn .detail-jelly-burst i:nth-child(3n) {
+    background: var(--verdigris);
+    width: 4.5px;
+    height: 4.5px;
 }
-.detail-favorite-btn.is-favorite-cancel {
-    animation: jm-favorite-cancel var(--motion-state) var(--motion-spring-soft) both;
+.detail-jelly-btn.is-like-success .detail-jelly-burst i,
+.detail-jelly-btn.is-favorite-success .detail-jelly-burst i {
+    animation: lj-fly .62s cubic-bezier(.15, .7, .3, 1) forwards;
 }
-.detail-favorite-btn.is-favorite-success::after {
-    animation: jm-favorite-ring var(--motion-success) var(--motion-spring-soft) both;
+@keyframes lj-pop {
+    0% { transform: scale(.4); }
+    100% { transform: scale(1); }
+}
+@keyframes lj-ring {
+    0% { opacity: .9; transform: scale(.9); border-width: 3px; }
+    100% { opacity: 0; transform: scale(1.7); border-width: .5px; }
+}
+@keyframes lj-fly {
+    0% {
+        opacity: 1;
+        transform: rotate(var(--a)) translateY(var(--lj-burst-near)) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: rotate(var(--a)) translateY(var(--lj-burst-far)) scale(.3);
+    }
 }
 .detail-comments-btn.is-comment-pop {
     animation: jm-comment-pop var(--motion-state) var(--motion-spring-soft) both;
@@ -4239,45 +4327,6 @@ label.switch input:checked + .track { background: var(--copper); }
     text-align: center;
 }
 
-@keyframes jm-like-circle {
-    0% { transform: scale(1); }
-    24% { transform: scale(.9); }
-    58% { transform: scale(1.04); }
-    80% { transform: scale(.99); }
-    100% { transform: scale(1); }
-}
-@keyframes jm-like-icon {
-    0% { transform: scale(1); }
-    30% { transform: scale(.9); }
-    58% { transform: scale(1.12); }
-    80% { transform: scale(.98); }
-    100% { transform: scale(1); }
-}
-@keyframes jm-like-ring {
-    0% { opacity: .55; transform: scale(.82); }
-    100% { opacity: 0; transform: scale(1.45); }
-}
-@keyframes jm-favorite-press {
-    0% { transform: scale(1); }
-    38% { transform: scale(.9); }
-    100% { transform: scale(1); }
-}
-@keyframes jm-favorite-jump {
-    0% { transform: translateY(0) scale(.96); }
-    38% { transform: translateY(-2px) scale(1.06); }
-    70% { transform: translateY(0) scale(.99); }
-    100% { transform: translateY(0) scale(1); }
-}
-@keyframes jm-favorite-cancel {
-    0% { transform: scale(.94); }
-    45% { transform: scale(1.01); }
-    100% { transform: scale(1); }
-}
-@keyframes jm-favorite-ring {
-    0% { opacity: .62; transform: scale(.82); }
-    60% { opacity: .32; transform: scale(1.2); }
-    100% { opacity: .46; transform: scale(1.13); }
-}
 @keyframes jm-comment-pop {
     0% { transform: scale(1); }
     35% { transform: scale(.9); }
@@ -4791,22 +4840,6 @@ label.switch.comment-spoiler .switch-text { font-size: 11px; line-height: 1; }
     cursor: default;
 }
 
-.detail-like-btn.is-like-canceling {
-    animation: jm-like-cancel var(--motion-state) var(--motion-ease) both;
-}
-.detail-like-btn.is-like-canceling .detail-circle-icon {
-    animation: jm-like-icon-cancel var(--motion-state) var(--motion-ease) both;
-}
-@keyframes jm-like-cancel {
-    0% { transform: scale(1); }
-    35% { transform: scale(.96); }
-    100% { transform: scale(1); }
-}
-@keyframes jm-like-icon-cancel {
-    0% { transform: scale(1.08); }
-    45% { transform: scale(.94); }
-    100% { transform: scale(1); }
-}
 @keyframes jm-comment-refresh-spin {
     to { transform: rotate(360deg); }
 }
@@ -4911,6 +4944,15 @@ label.switch.comment-spoiler .switch-text { font-size: 11px; line-height: 1; }
     .c-download-ring .dr-btn,
     .c-download-ring .dr-ring,
     .c-download-ring .dr-check {
+        transition-duration: .01ms !important;
+    }
+}
+
+/* Jelly Like source contract: reduced motion keeps only the color/fill change. */
+@media (prefers-reduced-motion: reduce) {
+    .detail-jelly-btn,
+    .detail-jelly-btn * {
+        animation: none !important;
         transition-duration: .01ms !important;
     }
 }

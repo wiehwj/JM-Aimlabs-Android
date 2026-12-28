@@ -3313,7 +3313,7 @@
                     if (likeAfter) {
                         playDetailAnimation($('btn-detail-cloud-like'),
                             'is-like-success',
-                            detailMotionDuration('--motion-success', 420));
+                            detailMotionDuration('--motion-jelly', 760));
                     } else {
                         clearDetailAnimation($('btn-detail-cloud-like'),
                             'is-like-success');
@@ -7002,7 +7002,7 @@
             if (button) {
                 if (ev.favorite) {
                     playDetailAnimation(button, 'is-favorite-success',
-                        detailMotionDuration('--motion-success', 420),
+                        detailMotionDuration('--motion-jelly', 760),
                         updateDetailFavoriteBtn);
                 } else if (ev.removed !== false) {
                     playDetailAnimation(button, 'is-favorite-cancel',
