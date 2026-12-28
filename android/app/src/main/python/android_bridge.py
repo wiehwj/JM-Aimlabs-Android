@@ -4972,6 +4972,10 @@ def _cleanup_cancelled_download_artifacts(capture):
     """只删除当前未完成项本次新增的产物，保留旧文件、缓存和书架内容。"""
     if not isinstance(capture, dict) or not _download_dir:
         return 0
+    try:
+        real_download_root = os.path.realpath(_download_dir)
+    except Exception:
+        real_download_root = os.path.abspath(_download_dir)
     protected = _library_referenced_paths()
     initial = set()
     for raw in capture.get('_initial_paths') or []:
@@ -4994,6 +4998,17 @@ def _cleanup_cancelled_download_artifacts(capture):
         if skip_existing and (real in initial or real in baseline):
             return
         rel = _rel_to_download(raw)
+        if rel is None:
+            try:
+                rel = os.path.relpath(
+                    os.path.realpath(raw), real_download_root)
+            except Exception:
+                return
+            if (rel == os.pardir or
+                    rel.startswith(os.pardir + os.sep) or
+                    os.path.isabs(rel)):
+                return
+            rel = rel.replace(os.sep, '/')
         if not rel:
             return
         parts = rel.replace('\\', '/').split('/')
@@ -5021,7 +5036,7 @@ def _cleanup_cancelled_download_artifacts(capture):
         for path in files or []:
             add_candidate(path)
 
-    download_root_key = _real_cache_path(_download_dir)
+    download_root_key = _real_cache_path(real_download_root)
     root_paths = {}
     for raw in capture.get('_cleanup_roots') or []:
         if not raw:
