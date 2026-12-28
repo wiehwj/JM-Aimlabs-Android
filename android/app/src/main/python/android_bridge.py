@@ -5021,16 +5021,18 @@ def _cleanup_cancelled_download_artifacts(capture):
         for path in files or []:
             add_candidate(path)
 
-    root_keys = set()
+    download_root_key = _real_cache_path(_download_dir)
+    root_paths = {}
     for raw in capture.get('_cleanup_roots') or []:
         if not raw:
             continue
-        root = os.path.abspath(str(raw))
+        root = os.path.realpath(str(raw))
         root_key = _real_cache_path(root)
-        if (root_key == _real_cache_path(_download_dir) or
-                not os.path.isdir(root) or not _rel_to_download(root)):
+        if (root_key == download_root_key or
+                not root_key.startswith(download_root_key + os.sep) or
+                not os.path.isdir(root) or root_key in root_paths):
             continue
-        root_keys.add(root_key)
+        root_paths[root_key] = root
         try:
             for current, _dirs, files in os.walk(root):
                 for name in files:
@@ -5049,7 +5051,7 @@ def _cleanup_cancelled_download_artifacts(capture):
         except Exception:
             continue
 
-    for root in sorted(root_keys, key=len, reverse=True):
+    for root in sorted(root_paths.values(), key=len, reverse=True):
         if not os.path.isdir(root):
             continue
         try:
