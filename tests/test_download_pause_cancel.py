@@ -297,7 +297,19 @@ class DownloadPauseCancelTests(unittest.TestCase):
             removed = android_bridge._cleanup_cancelled_download_artifacts(
                 capture)
 
-        self.assertEqual(removed, 4)
+        new_files = {
+            'image': new_image,
+            'cover': new_cover,
+            'metadata': new_metadata,
+            'pdf': new_pdf,
+        }
+        remaining = [
+            name for name, path in new_files.items()
+            if os.path.exists(path)
+        ]
+        self.assertEqual(
+            removed, 4,
+            'removed=%r remaining=%r' % (removed, remaining))
         self.assertFalse(os.path.exists(new_image))
         self.assertFalse(os.path.exists(new_cover))
         self.assertFalse(os.path.exists(new_metadata))
