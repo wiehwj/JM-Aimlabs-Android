@@ -126,7 +126,11 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
         """Record pre-existing paths so cancellation removes only new artifacts."""
         if capture is None or not path:
             return
-        root = _normal_path(path)
+        try:
+            real_root = os.path.realpath(str(path))
+        except Exception:
+            real_root = os.path.abspath(str(path))
+        root = _normal_path(real_root)
         if not root:
             return
         try:
@@ -135,13 +139,13 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
             if root in seen_roots:
                 return
             seen_roots.add(root)
-            roots.append(root)
+            roots.append(real_root)
             known = capture.setdefault('_initial_paths', set())
-            if os.path.exists(root):
+            if os.path.exists(real_root):
                 known.add(root)
-            if not os.path.isdir(root):
+            if not os.path.isdir(real_root):
                 return
-            for current, dirs, files in os.walk(root):
+            for current, dirs, files in os.walk(real_root):
                 for name in dirs:
                     known.add(_normal_path(os.path.join(current, name)))
                 for name in files:
