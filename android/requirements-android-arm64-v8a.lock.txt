@@ -8,8 +8,8 @@ https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6
 https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl#sha256=96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132
 # idna==3.22
 https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl#sha256=31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
-# jmcomic==2.7.16
-https://files.pythonhosted.org/packages/8b/fe/649436e561c9460f78676aae258378f0a639902249d5dd0c289fa563b417/jmcomic-2.7.16-py3-none-any.whl#sha256=cc0a378e9a2728c04b318ebe23c21b0ce3e6a0ede0dbd681b3a7d3a459734825
+# jmcomic==2.7.17
+https://files.pythonhosted.org/packages/50/a1/b826134c9f63a21cd4c60b4a0484a4e5a0bef50e83258524690e5d99bbdb/jmcomic-2.7.17-py3-none-any.whl#sha256=1645464af995eb3d79756b8e53f115c13886f6d245ba48dba1ef9d1db98b2a74
 # requests==2.34.2
 https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl#sha256=2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
 # urllib3==2.8.1

@@ -82,6 +82,8 @@ const mockBridge = `
 (() => {
     window.__nativeCalls = [];
     window.__homeCalls = [];
+    window.__interestCalls = [];
+    window.__tagCalls = [];
     window.__autoHomeEvents = null;
     window.Android = {
         call(raw) {
@@ -94,6 +96,25 @@ const mockBridge = `
                         window.jmOnEvent(JSON.stringify(ev));
                     });
                 }
+            } else if (req.action === 'interest') {
+                window.__interestCalls.push(req);
+                setTimeout(function () {
+                    window.jmOnEvent(JSON.stringify({
+                        kind: 'interestChanged',
+                        id: req.id,
+                        state: req.state || ''
+                    }));
+                }, 0);
+            } else if (req.action === 'interestTags') {
+                window.__tagCalls.push(req);
+                setTimeout(function () {
+                    window.jmOnEvent(JSON.stringify({
+                        kind: 'interestTags',
+                        id: req.id,
+                        tags: ['真实标签A', '真实标签B'],
+                        seq: req.seq
+                    }));
+                }, 25);
             }
         }
     };
@@ -145,7 +166,7 @@ const personal = {
     key: 'personal', title: '每日推荐', order: 0,
     section: {
         key: 'personal', title: '每日推荐', kind: null, category: null,
-        items: makeItems('personal', 3),
+        items: makeItems('personal', 3).map((item) => ({ ...item, tags: [] })),
     },
 };
 
@@ -361,16 +382,19 @@ function assertQuickButtons(snap, labels) {
     const widths = snap.quickButtons.map((button) => button.rect.width);
     assert(widths.every((width) => Math.abs(width - widths[0]) < 0.2),
         JSON.stringify(snap.quickButtons));
+    const compactQuick = snap.viewportWidth <= 340;
+    const expectedGap = compactQuick ? 9 : 14;
+    const expectedQuickWidth = compactQuick ? 266 : 286;
     const gaps = snap.quickButtons.slice(1).map((button, i) =>
         button.rect.left - snap.quickButtons[i].rect.right);
-    assert(gaps.every((gap) => gap >= 7.4 && gap <= 8.6 &&
+    assert(gaps.every((gap) => Math.abs(gap - expectedGap) < 0.6 &&
         Math.abs(gap - gaps[0]) < 0.8),
         JSON.stringify({ gaps, quick: snap.quickButtons }));
     const first = snap.quickButtons[0].rect;
     const last = snap.quickButtons[4].rect;
     assert(Math.abs(first.left - snap.quick.left) < 1, JSON.stringify(snap));
     assert(Math.abs(last.right - snap.quick.right) < 1, JSON.stringify(snap));
-    assert(snap.quick.width >= 260 && snap.quick.width <= 280,
+    assert(Math.abs(snap.quick.width - expectedQuickWidth) < 0.8,
         JSON.stringify(snap.quick));
     assert(snap.quick.left - snap.homeBody.left >= 10 &&
         snap.homeBody.right - snap.quick.right >= 10,
@@ -415,6 +439,233 @@ function assertCompactHeader(snap) {
     const rightInset = snap.header.right - snap.refresh.rect.right;
     assert(rightInset >= 14 && rightInset <= 18,
         JSON.stringify({ header: snap.header, refresh: snap.refresh.rect, rightInset }));
+}
+
+async function testHomeCardPreferences() {
+    await openPage(390, 844);
+    await sendReady();
+    for (const item of [forYou, personal, day, week]) {
+        await emit({
+            kind: 'homeSection', order: item.order, section: item.section,
+        });
+    }
+    await emit({ kind: 'homeDone', date: '2026-12-28' });
+    await waitFor(
+        () => cdp.evaluate(
+            "document.querySelectorAll('#home-body .home-card').length === 18"),
+        'all home cards',
+    );
+    await cdp.evaluate('window.__interestCalls = [];');
+
+    const structure = await cdp.evaluate(`(() => {
+        const cards = Array.from(document.querySelectorAll('#home-body .home-card'));
+        return {
+            titles: Array.from(document.querySelectorAll(
+                '#home-body .home-section .home-title')).map((x) => x.textContent),
+            cardCount: cards.length,
+            dismissCount: document.querySelectorAll('.feed-dislike').length,
+            nestedButtons: cards.reduce(
+                (count, card) => count + card.querySelectorAll('button').length, 0),
+            allExposePreference: cards.every((card) =>
+                card.getAttribute('role') === 'button' &&
+                card.tabIndex === 0 &&
+                card.getAttribute('aria-haspopup') === 'dialog' &&
+                card.getAttribute('aria-controls') === 'home-interest-sheet' &&
+                (card.getAttribute('aria-label') || '').includes('长按可调整推荐偏好')),
+        };
+    })()`);
+    assert.equal(structure.cardCount, 18, JSON.stringify(structure));
+    assert.equal(structure.dismissCount, 0, JSON.stringify(structure));
+    assert.equal(structure.nestedButtons, 0, JSON.stringify(structure));
+    assert.equal(structure.allExposePreference, true, JSON.stringify(structure));
+    assert(structure.titles.includes('为您推荐'), JSON.stringify(structure));
+    assert(!structure.titles.includes('为你推荐'), JSON.stringify(structure));
+
+    const target = await cdp.evaluate(`(() => {
+        const card = document.querySelector(
+            '#home-body .home-section[data-home-key="for_you"] .home-card');
+        const rect = card.getBoundingClientRect();
+        return {
+            id: card.dataset.aid,
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+        };
+    })()`);
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: target.x, y: target.y }],
+    });
+    await sleep(540);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('home-interest-sheet')" +
+            ".classList.contains('is-open')"),
+        'long press preference sheet',
+    );
+    const opened = await cdp.evaluate(`(() => {
+        const like = document.getElementById('btn-home-interest-like');
+        const dislike = document.getElementById('btn-home-interest-dislike');
+        const close = document.getElementById('btn-home-interest-close');
+        return {
+            sheetHidden: document.getElementById('home-interest-sheet')
+                .classList.contains('hidden'),
+            text: document.getElementById('home-interest-sheet').innerText,
+            targetId: document.getElementById('home-interest-work-id').textContent,
+            activeId: document.activeElement && document.activeElement.id,
+            likeHeight: like.getBoundingClientRect().height,
+            dislikeHeight: dislike.getBoundingClientRect().height,
+            closeSize: close.getBoundingClientRect().width,
+            likePressed: like.getAttribute('aria-pressed'),
+            dislikePressed: dislike.getAttribute('aria-pressed'),
+        };
+    })()`);
+    assert.equal(opened.sheetHidden, false, JSON.stringify(opened));
+    assert.equal(opened.targetId, 'JMforyou1', JSON.stringify(opened));
+    assert(opened.text.includes('调整推荐偏好'), JSON.stringify(opened));
+    assert(opened.text.includes('感兴趣'), JSON.stringify(opened));
+    assert(opened.text.includes('不感兴趣'), JSON.stringify(opened));
+    assert.equal(opened.activeId, 'btn-home-interest-close', JSON.stringify(opened));
+    assert(opened.likeHeight >= 64 && opened.dislikeHeight >= 64,
+        JSON.stringify(opened));
+    assert(opened.closeSize >= 43.5, JSON.stringify(opened));
+    assert.equal(opened.likePressed, 'false', JSON.stringify(opened));
+    assert.equal(opened.dislikePressed, 'false', JSON.stringify(opened));
+
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+    });
+    await sleep(80);
+    const afterRelease = await cdp.evaluate(`({
+        sheetOpen: document.getElementById('home-interest-sheet')
+            .classList.contains('is-open'),
+        homeVisible: !document.getElementById('page-home').classList.contains('hidden'),
+        detailHidden: document.getElementById('page-detail').classList.contains('hidden')
+    })`);
+    assert.equal(afterRelease.sheetOpen, true, JSON.stringify(afterRelease));
+    assert.equal(afterRelease.homeVisible, true, JSON.stringify(afterRelease));
+    assert.equal(afterRelease.detailHidden, true, JSON.stringify(afterRelease));
+    if (homeScreenshotDir) {
+        await sleep(380);
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(homeScreenshotDir, 'android-home-preference-sheet.png'),
+            Buffer.from(shot.data, 'base64'));
+    }
+
+    await cdp.evaluate(
+        "document.getElementById('btn-home-interest-like').click()");
+    await waitFor(
+        () => cdp.evaluate(`
+            window.__interestCalls.some((x) =>
+                x.id === 'foryou1' && x.state === 'like') &&
+            document.getElementById('home-interest-sheet').classList.contains('hidden')
+        `),
+        'home card interest like',
+    );
+    const liked = await cdp.evaluate(`({
+        cardPresent: !!document.querySelector(
+            '#home-body .home-card[data-aid="foryou1"]'),
+        cardLiked: document.querySelector(
+            '#home-body .home-card[data-aid="foryou1"]')
+            ?.classList.contains('is-liked') || false
+    })`);
+    assert.equal(liked.cardPresent, true, JSON.stringify(liked));
+    assert.equal(liked.cardLiked, true, JSON.stringify(liked));
+
+    await cdp.evaluate(`(() => {
+        const card = document.querySelector(
+            '#home-body .home-section[data-home-key="personal"] .home-card');
+        card.focus();
+        card.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'ContextMenu', bubbles: true, cancelable: true
+        }));
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('home-interest-sheet')" +
+            ".classList.contains('is-open')"),
+        'keyboard preference sheet',
+    );
+    const keyboardTarget = await cdp.evaluate(
+        "document.getElementById('home-interest-work-id').textContent");
+    assert.equal(keyboardTarget, 'JMpersonal1');
+    await cdp.evaluate(
+        "document.getElementById('btn-home-interest-dislike').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('home-interest-dislike-step')" +
+            ".classList.contains('hidden')"),
+        'home dislike feedback step',
+    );
+    await waitFor(
+        () => cdp.evaluate(`
+            window.__tagCalls.some((x) => x.id === 'personal1') &&
+            Array.from(document.querySelectorAll(
+                '#home-interest-tags .home-interest-pick'))
+                .some((x) => x.textContent === '真实标签A')
+        `),
+        'full album tags for dislike feedback',
+    );
+    const feedback = await cdp.evaluate(`({
+        title: document.getElementById('home-interest-sheet-title').textContent,
+        mainHidden: document.getElementById('home-interest-main-step')
+            .classList.contains('hidden'),
+        reasons: Array.from(document.querySelectorAll(
+            '#home-interest-reasons .home-interest-pick')).map((x) => x.textContent),
+        tags: Array.from(document.querySelectorAll(
+            '#home-interest-tags .home-interest-pick')).map((x) => x.textContent),
+        calls: window.__interestCalls.filter((x) => x.id === 'personal1').length
+    })`);
+    assert.equal(feedback.title, '为什么不感兴趣？', JSON.stringify(feedback));
+    assert.equal(feedback.mainHidden, true, JSON.stringify(feedback));
+    assert(feedback.reasons.includes('画风不喜欢'), JSON.stringify(feedback));
+    assert(feedback.reasons.includes('只是不想看'), JSON.stringify(feedback));
+    assert(feedback.tags.includes('真实标签A'), JSON.stringify(feedback));
+    assert(feedback.tags.includes('真实标签B'), JSON.stringify(feedback));
+    assert.equal(feedback.calls, 0, JSON.stringify(feedback));
+
+    await cdp.evaluate(
+        "document.getElementById('btn-home-interest-dislike-back').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('home-interest-main-step')" +
+            ".classList.contains('hidden')"),
+        'home dislike feedback back');
+    await cdp.evaluate(
+        "document.getElementById('btn-home-interest-dislike').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('home-interest-dislike-step')" +
+            ".classList.contains('hidden')"),
+        'home dislike feedback reopened');
+    await cdp.evaluate(`(() => {
+        document.querySelector('#home-interest-reasons .home-interest-pick')
+            .click();
+        document.querySelector('#home-interest-tags .home-interest-pick').click();
+    })()`);
+    if (homeScreenshotDir) {
+        await cdp.evaluate(
+            "document.getElementById('toast').classList.remove('show')");
+        await sleep(420);
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(homeScreenshotDir, 'android-home-dislike-feedback.png'),
+            Buffer.from(shot.data, 'base64'));
+    }
+    await cdp.evaluate(
+        "document.getElementById('btn-home-interest-dislike-confirm').click()");
+    await waitFor(
+        () => cdp.evaluate(`
+            window.__interestCalls.some((x) =>
+                x.id === 'personal1' && x.state === 'dislike' &&
+                Array.isArray(x.reasons) &&
+                x.reasons.includes('画风不喜欢') &&
+                Array.isArray(x.avoidTags) &&
+                x.avoidTags.includes('真实标签A')) &&
+            !document.querySelector(
+                '#home-body .home-card[data-aid="personal1"]')
+        `),
+        'home card interest dislike',
+    );
 }
 
 async function testInitialAndStreaming() {
@@ -747,6 +998,7 @@ async function testStickyRefreshOnScroll() {
         const rect = button.getBoundingClientRect();
         const scroll = document.querySelector('#page-home .page-scroll');
         const header = document.querySelector('#page-home .page-head');
+        const headerRect = header.getBoundingClientRect();
         const headerMatrix = new DOMMatrixReadOnly(getComputedStyle(header).transform);
         const state = document.getElementById('page-home')._jmChromeState || null;
         const svgStyle = getComputedStyle(button.querySelector('svg'));
@@ -769,8 +1021,12 @@ async function testStickyRefreshOnScroll() {
             svgFilter: svgStyle.filter,
             svgBackdrop: svgStyle.backdropFilter,
             headerY: headerMatrix.m42,
-            headerTop: header.getBoundingClientRect().top,
-            headerHeight: header.getBoundingClientRect().height,
+            headerTop: headerRect.top,
+            headerHeight: headerRect.height,
+            headerCenter: headerRect.top + headerRect.height / 2,
+            buttonCenter: rect.top + rect.height / 2,
+            topDistance: state && state.metrics ? state.metrics.topDistance : null,
+            lastTop: state ? state.lastTop : null,
             progress: state ? state.progress : null,
             targetProgress: state ? state.targetProgress : null
         };
@@ -824,24 +1080,44 @@ async function testStickyRefreshOnScroll() {
         ['本子之神', '下载', '书架', '排行', '全部']);
 
     const setScroll = async (value, label) => {
+        const wanted = Number(value);
         await cdp.evaluate(`(() => {
             const scroll = document.querySelector('#page-home .page-scroll');
-            scroll.scrollTop = ${Number(value)};
+            scroll.scrollTop = ${wanted};
         })()`);
         await waitFor(async () => {
             const sample = await readRefresh();
-            return Math.abs(sample.y - Math.max(0, restY - sample.scrollTop)) < 0.35;
+            const expectedY = Math.max(0, restY + sample.headerY);
+            return Math.abs(sample.scrollTop - wanted) < 0.6 &&
+                Math.abs(sample.lastTop - wanted) < 0.6 &&
+                Math.abs(sample.progress - sample.targetProgress) < 0.002 &&
+                Math.abs(sample.y - expectedY) < 0.35;
         }, label + ' refresh transform');
         return readRefresh();
     };
 
-    const midTarget = Math.floor(restY * 0.5);
+    const midTarget = Math.max(1, Math.floor(restY * 0.5));
+    await cdp.evaluate(`(() => {
+        document.querySelector('#page-home .page-scroll').scrollTop = ${midTarget};
+    })()`);
+    await waitFor(async () => {
+        const sample = await readRefresh();
+        return sample.progress > 0.002 &&
+            sample.targetProgress - sample.progress > 0.01 &&
+            sample.y > 0.3;
+    }, 'refresh moving with chrome');
+    const moving = await readRefresh();
+    assertNear(moving.buttonCenter, moving.headerCenter, 0.5,
+        'refresh tracks header during smooth scroll');
     const mid = await setScroll(midTarget, 'mid scroll');
-    assertNear(mid.y, restY - mid.scrollTop, 0.35, 'mid transform');
+    assertNear(mid.y, Math.max(0, restY + mid.headerY), 0.35, 'mid transform');
     assert(mid.y > 0.3 && mid.y < restY, JSON.stringify(mid));
+    assertNear(mid.buttonCenter, mid.headerCenter, 0.5,
+        'refresh stays aligned with moving header');
     assertGlass(mid, glassBaseline);
 
-    const pin = await setScroll(restY, 'first pinned');
+    const pinTarget = Math.min(initial.maxScroll - 1, restY + 48);
+    const pin = await setScroll(pinTarget, 'first pinned');
     assert(pin.y < 0.25, JSON.stringify(pin));
     assertNear(pin.top, pin.cssTop, 0.35, 'pinned top');
     assertGlass(pin, glassBaseline);
@@ -883,10 +1159,12 @@ async function testStickyRefreshOnScroll() {
         'chrome/refresh rAF should stop after scroll settles');
 
     const reverseMid = await setScroll(midTarget, 'reverse mid');
-    assert(reverseMid.y > 0.3 && reverseMid.y < restY,
-        JSON.stringify(reverseMid));
-    assertNear(reverseMid.y, restY - reverseMid.scrollTop, 0.35,
+    assertNear(reverseMid.y, Math.max(0, restY + reverseMid.headerY), 0.35,
         'reverse mid transform');
+    if (reverseMid.y > 0.3 && reverseMid.y < restY) {
+        assertNear(reverseMid.buttonCenter, reverseMid.headerCenter, 0.5,
+            'reverse refresh stays aligned with moving header');
+    }
     assertGlass(reverseMid, glassBaseline);
     const backTop = await setScroll(0, 'reverse to top');
     assertNear(backTop.y, restY, 0.35, 'returns to original y');
@@ -1029,6 +1307,7 @@ async function testStickyRefreshOnScroll() {
     if (homeScreenshotDir) {
         // Capture only after the idle assertions; CDP screenshots can schedule
         // one incidental frame in the page and make the zero-rAF gate flaky.
+        await setScroll(0, 'screenshot reset');
         await setScroll(midTarget, 'screenshot moving');
         await sleep(80);
         const movingShot = await cdp.send('Page.captureScreenshot', { format: 'png' });
@@ -1084,6 +1363,7 @@ try {
     await testResponsiveHeaderAndLoading();
     await testDynamicQuickIconsAreIconOnly();
     await testStickyRefreshOnScroll();
+    await testHomeCardPreferences();
     await captureNarrowHomeIfRequested();
 
     console.log('EDGE_HOME_LOADING_SMOKE: PASS');

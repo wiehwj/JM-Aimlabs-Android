@@ -13,7 +13,7 @@
 <h1 align="center">JM-Aimlabs for Android</h1>
 
 <p align="center">
-  发现、阅读、收藏与本地保存，一处完成。<br>
+  发现、下载、阅读与管理，一处完成。<br>
   为 Android 打造的深色漫画阅读与下载客户端。
 </p>
 
@@ -41,72 +41,101 @@ WebView，业务内核使用 Chaquopy Python，并基于
   <tr>
     <td width="50%" valign="top">
       <strong>🔎 发现与精准筛选</strong><br>
-      热门榜单、每周推荐、标签、作者、分类、年份与月份筛选，快速找到想读的内容。
+      发现推荐、最新更新、每周必看、连载、热门标签、作者、分类、年份与月份筛选，
+      快速定位想读的内容。
     </td>
     <td width="50%" valign="top">
-      <strong>⬇️ 整本下载与本地保存</strong><br>
-      支持整本、批量与单章任务，保留进度和失败续传；保存后无需联网即可阅读。
+      <strong>⬇️ 可控下载与本地保存</strong><br>
+      整本、批量与单章任务，支持暂停、继续、取消清理、进度反馈与失败续传；
+      保存后无需联网即可阅读。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>📚 书架与阅读进度</strong><br>
-      本地书架、收藏和历史记录集中管理，重新打开时继续上次阅读位置。
+      <strong>📚 书架与内置阅读</strong><br>
+      本地书架、收藏、历史和阅读进度集中管理；整卡打开，重新进入时继续上次阅读位置。
     </td>
     <td width="50%" valign="top">
-      <strong>📦 多种保存格式</strong><br>
-      图片文件夹、PDF、ZIP、长图或组合导出，支持中文简繁转换。
+      <strong>💛 详情页贴心交互</strong><br>
+      长按封面单独保存；点赞与收藏采用果冻反馈，长按卡片调整推荐偏好。
     </td>
   </tr>
   <tr>
+    <td width="50%" valign="top">
+      <strong>📦 多格式与元数据</strong><br>
+      图片文件夹、PDF、ZIP、长图导出，支持中文简繁转换，并可选写入
+      ComicInfo.xml 与 Calibre metadata.opf。
+    </td>
     <td width="50%" valign="top">
       <strong>☁️ 云端账号与同步</strong><br>
-      云收藏夹、云历史、追更、收藏标签、签到日历以及点赞与评论互动。
+      云收藏夹、云历史、追更、收藏标签、签到日历，以及点赞与评论互动。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>🌙 墨巷夜读界面</strong><br>
+      深墨青、暖纸与松烟绿的深色主题；统一返回箭头、胶囊控件与克制的动效反馈。
     </td>
     <td width="50%" valign="top">
       <strong>🛡️ 隐私与本地保护</strong><br>
-      Android Keystore 会话加密、启动密码、恢复密钥与受限 WebView 文件访问。
+      支持启动密码、恢复密钥、Android Keystore 会话保护，以及受限 WebView
+      与本地文件访问。
     </td>
   </tr>
 </table>
 
-详情页的两枚圆形互动按钮采用果冻反馈：点赞爱心为红色、本地收藏为黄色。
-按下时圆钮横向压扁，松手用弹簧曲线回弹并轻微抖动；成功后图标变为实心并放大
-回弹，外圈扩散一道细环，八颗小粒子沿圆周散开后淡出。开启“减少动态效果”时
-只保留颜色与填充变化，不播放弹性动画。
-
-## 界面预览
-
-<p align="center">
-  <sub>以下截图使用测试数据，真实运行效果以发布 APK 为准。</sub>
-</p>
+## 界面与交互设计
 
 <table>
   <tr>
-    <td align="center" width="25%">
-      <img src="docs/assets/screenshots/home.png" width="210" alt="首页"><br>
-      <sub><b>首页与快捷入口</b></sub>
+    <td width="50%" valign="top">
+      <strong>墨巷夜读</strong><br>
+      以深墨青、暖纸正文和松烟绿操作色构成深色主题，降低纯白刺眼感，
+      适合夜间长时间使用。
     </td>
-    <td align="center" width="25%">
-      <img src="docs/assets/screenshots/download.png" width="210" alt="下载任务"><br>
-      <sub><b>整本与批量任务</b></sub>
+    <td width="50%" valign="top">
+      <strong>统一的控件语言</strong><br>
+      搜索与状态使用胶囊形控件，返回只保留居中箭头，卡片整块可点，
+      辅助操作收进长按菜单。
     </td>
-    <td align="center" width="25%">
-      <img src="docs/assets/screenshots/comments.png" width="210" alt="评论面板"><br>
-      <sub><b>评论区与互动</b></sub>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>反馈跟随操作</strong><br>
+      页面切换、弹层、下载进度与点赞收藏都使用短促反馈，
+      让状态变化清楚可见又不过度打扰。
     </td>
-    <td align="center" width="25%">
-      <img src="docs/assets/screenshots/settings.png" width="210" alt="下载设置"><br>
-      <sub><b>下载与账号设置</b></sub>
+    <td width="50%" valign="top">
+      <strong>减少动态效果</strong><br>
+      开启系统或应用内的减少动态效果后，过渡和弹性反馈会降级为
+      颜色、填充与透明度变化。
     </td>
   </tr>
 </table>
 
-<p align="center">
-  <img src="docs/assets/screenshots/detail-jelly.png" width="210" alt="红色果冻爱心与黄色果冻收藏">
-  <br>
-  <sub><b>红色果冻爱心 / 黄色果冻收藏</b></sub>
-</p>
+## 4.1.0 下载体验
+
+点击下载后，反馈会汇入固定底部导航，以彩虹进度和柔和呼吸光提示任务状态。
+下载期间再次点击可暂停，并可向上取消当前任务；继续下载后恢复原任务，
+取消则会清理本次已经生成的文件。
+
+## 保存格式与元数据
+
+- 图片文件夹：保留原始章节结构，方便浏览、迁移和继续处理。
+- PDF：整本连续阅读。
+- ZIP：归档保存。
+- 长图：连续长页浏览。
+- `ComicInfo.xml`：兼容 Komga、Kavita、Mihon 等阅读管理工具。
+- `metadata.opf`：兼容 Calibre。
+
+## 隐私与本地保护
+
+- 应用不包含统计、广告或第三方遥测 SDK。
+- 登录会话由 Android Keystore 保护的 AES-GCM 存储。
+- 支持启动密码与恢复密钥；密码、Cookie 和 JWT 不写入普通配置或活动日志。
+- 文件删除和本地资源访问均做 canonical path 校验。
+- WebView 的外部导航、文件访问和迁移范围均有限制。
+- 安全问题请通过 GitHub 私密漏洞报告提交，详见 [SECURITY.md](SECURITY.md)。
 
 ## 下载与安装
 
@@ -114,8 +143,8 @@ WebView，业务内核使用 Chaquopy Python，并基于
 2. 在最新版本的 **Assets** 中下载 APK。
 3. 按系统提示允许安装未知应用并完成安装。
 
-当前版本面向 **Android 7.0+、arm64**。APK 已包含运行所需依赖，不需要另行安装
-Python、Java 或 Android SDK。
+当前版本面向 **Android 7.0+、arm64**。APK 已包含运行所需依赖，不需要设备连接
+电脑，也不需要另行安装 Python、Java 或 Android SDK。
 
 ## 项目结构
 
@@ -139,14 +168,6 @@ JM-Aimlabs-Android/
 
 本仓库是在原项目基础上维护的 Android 适配版本，并非原项目的官方 Android
 客户端。感谢 `hect0x7` 及原项目贡献者。
-
-## 隐私与安全
-
-- 应用不包含统计、广告或第三方遥测 SDK。
-- 登录会话由 Android Keystore 保护的 AES-GCM 存储。
-- 密码、Cookie 和 JWT 不会写入普通配置或活动日志。
-- 文件删除和本地资源访问均做 canonical path 校验。
-- 安全问题请通过 GitHub 私密漏洞报告提交，详见 [SECURITY.md](SECURITY.md)。
 
 ## 开发与许可
 

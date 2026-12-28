@@ -160,6 +160,9 @@ DEFAULT_CONFIG = {
     'download_dir': os.path.join(os.path.expanduser('~'), 'Downloads', 'JMComic'),
     'export_mode': 'folder',        # folder / pdf / zip / long / pdf+zip
     'image_suffix': '.jpg',
+    'save_cover_file': True,        # 随本子目录保存 cover.jpg
+    'metadata_comicinfo': True,     # ComicInfo.xml（Komga/Kavita/Mihon）
+    'metadata_calibre': False,      # metadata.opf（Calibre）
     'client_impl': 'api',           # api / html
     'photo_thread': 2,
     'image_thread': 30,
@@ -171,6 +174,7 @@ DEFAULT_CONFIG = {
     'reader_mode': 'both',          # both / swipe / tap
     'long_scroll': True,            # 长图/PDF 上下滚动阅读；False 时退回切页
     'split_long': True,             # 旧版兼容：long_scroll=False 时切分长图
+    'detail_cover_long_press': True,  # 详情页长按封面单独下载
     # 导出 PDF/ZIP/长图后自动删除图片文件夹，只保留导出文件
     'delete_images_after_export': True,
 }
@@ -1208,6 +1212,7 @@ class JmService(object):
             'dir_rule': {'base_dir': download_dir},
             'download': {
                 'image': {'suffix': config.get('image_suffix') or None},
+                'cover': bool(config.get('save_cover_file')),
                 'threading': {
                     'photo': int(config.get('photo_thread') or 2),
                     'image': int(config.get('image_thread') or 30),
@@ -1238,6 +1243,8 @@ class JmService(object):
                 lambda: setattr(option.dir_rule, 'base_dir', download_dir),
                 lambda: option.download['image'].__setitem__(
                     'suffix', config.get('image_suffix') or None),
+                lambda: option.download.__setitem__(
+                    'cover', bool(config.get('save_cover_file'))),
                 lambda: option.download['threading'].__setitem__(
                     'photo', int(config.get('photo_thread') or 2)),
                 lambda: option.download['threading'].__setitem__(
@@ -2796,7 +2803,12 @@ class JmService(object):
                                 完所有格式再删图片）。
         """
         mode = (mode_str or self.config.get('export_mode') or 'folder').strip().split()[0].lower()
-        if mode in ('folder', '', 'none'):
+        metadata_targets = []
+        if self.config.get('metadata_comicinfo'):
+            metadata_targets.append('comicinfo')
+        if self.config.get('metadata_calibre'):
+            metadata_targets.append('calibre')
+        if mode in ('folder', '', 'none') and not metadata_targets:
             return None, '图片文件夹'
 
         Feature = self.import_first(['Feature'])
@@ -2809,34 +2821,53 @@ class JmService(object):
             'long': ('export_long_img', '长图', ['PIL']),
         }
         feats, labels, missing = [], [], []
-        for part in mode.split('+'):
-            entry = mapping.get(part)
-            if not entry:
-                continue
-            attr, label, deps = entry
-            labels.append(label)
-            for dep in deps:
-                try:
-                    __import__(dep)
-                except Exception:
-                    hint = {'img2pdf': 'pip install img2pdf', 'PIL': 'pip install pillow'}
-                    missing.append("{} 需要 {}（{}）".format(label, dep, hint.get(dep, '')))
-            if not hasattr(Feature, attr):
-                raise RuntimeError("当前 jmcomic 缺少 Feature.{}，请升级 jmcomic".format(attr))
-            feats.append(getattr(Feature, attr))
+        if mode not in ('folder', '', 'none'):
+            for part in mode.split('+'):
+                entry = mapping.get(part)
+                if not entry:
+                    continue
+                attr, label, deps = entry
+                labels.append(label)
+                for dep in deps:
+                    try:
+                        __import__(dep)
+                    except Exception:
+                        hint = {
+                            'img2pdf': 'pip install img2pdf',
+                            'PIL': 'pip install pillow'
+                        }
+                        missing.append("{} 需要 {}（{}）".format(
+                            label, dep, hint.get(dep, '')))
+                if not hasattr(Feature, attr):
+                    raise RuntimeError(
+                        "当前 jmcomic 缺少 Feature.{}，请升级 jmcomic".format(attr))
+                feats.append(getattr(Feature, attr))
 
         if missing:
             raise RuntimeError("缺少依赖：\n" + "\n".join("  - " + m for m in missing))
-        if not feats:
-            return None, '图片文件夹'
 
         # 只让最后一个导出 Feature 删除原图：
         # pdf+zip 时先出 PDF（保留图片）→ 再出 ZIP → 最后删图片。
-        if delete_original:
+        if delete_original and feats:
             try:
                 feats[-1] = feats[-1](delete_original_file=True)
             except Exception:
                 pass
+
+        if metadata_targets:
+            if not hasattr(Feature, 'export_metadata'):
+                raise RuntimeError(
+                    "当前 jmcomic 缺少 Feature.export_metadata，请升级到 2.7.17")
+            meta_label = []
+            if 'comicinfo' in metadata_targets:
+                meta_label.append('ComicInfo')
+            if 'calibre' in metadata_targets:
+                meta_label.append('Calibre')
+            feats.append(Feature.export_metadata(targets=metadata_targets))
+            labels.append('元数据（{}）'.format(' + '.join(meta_label)))
+
+        if not feats:
+            return None, '图片文件夹'
 
         merged = feats[0]
         for f in feats[1:]:
@@ -2898,7 +2929,8 @@ class JmService(object):
         return download_album, option, extra_feat, fmt_label, cfg
 
     def download_one(self, album_id, download_album, option, extra_feat, fmt_label, cfg,
-                     progress_cb=None, album_index=0, album_total=0):
+                     progress_cb=None, album_index=0, album_total=0,
+                     seed_photo_cache=None, pause_gate=None, capture_out=None):
         """下载单个本子；失败抛异常（供批量循环统计成败）。
 
         :param progress_cb: 图片级进度回调（payload 见 jm_progress 模块）；
@@ -2910,7 +2942,7 @@ class JmService(object):
         last_err = None
         done = False
         result = None
-        capture = {}
+        capture = capture_out if isinstance(capture_out, dict) else {}
         export_mode = (cfg.get('export_mode') or 'folder').strip().split()[0].lower()
         cleanup = bool(cfg.get('delete_images_after_export')) and export_mode != 'folder'
 
@@ -2929,7 +2961,8 @@ class JmService(object):
                 _cb(data)
             try:
                 downloader = make_progress_downloader(
-                    _progress, capture=capture, cleanup_empty_dirs=cleanup)
+                    _progress, capture=capture, cleanup_empty_dirs=cleanup,
+                    seed_photo_cache=seed_photo_cache, pause_gate=pause_gate)
             except Exception:
                 downloader = None
         if progress_cb is not None and downloader is None \
@@ -3011,7 +3044,9 @@ class JmService(object):
     def download_photo_one(self, album_id, photo_id, option, extra_feat,
                            fmt_label, cfg, progress_cb=None,
                            album_index=0, album_total=0,
-                           album_title='', photo_title=''):
+                           album_title='', photo_title='',
+                           seed_photo_cache=None, pause_gate=None,
+                           capture_out=None):
         """只下载一个章节，并按本子 ID 合并进本地书架。"""
         aid = str(album_id)
         pid = str(photo_id)
@@ -3023,7 +3058,7 @@ class JmService(object):
         export_mode = (cfg.get('export_mode') or 'folder').strip().split()[0].lower()
         cleanup = (bool(cfg.get('delete_images_after_export')) and
                    export_mode != 'folder')
-        capture = {}
+        capture = capture_out if isinstance(capture_out, dict) else {}
         downloader = None
         if progress_cb is not None and make_progress_downloader is not None:
             def _progress(payload):
@@ -3033,7 +3068,8 @@ class JmService(object):
                 progress_cb(data)
 
             downloader = make_progress_downloader(
-                _progress, capture=capture, cleanup_empty_dirs=cleanup)
+                _progress, capture=capture, cleanup_empty_dirs=cleanup,
+                seed_photo_cache=seed_photo_cache, pause_gate=pause_gate)
 
         kwargs = {'option': option}
         if extra_feat is not None:

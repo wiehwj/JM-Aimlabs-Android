@@ -2,7 +2,9 @@
 import collections
 import os
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 BRIDGE_DIR = os.path.join(
     os.path.dirname(os.path.dirname(__file__)),
@@ -42,6 +44,121 @@ class AndroidBridgeProtocolTest(unittest.TestCase):
         self.assertTrue(
             android_bridge._history_progress_payload(
                 'local', {'index': 9, 'total': 10})['completed'])
+
+    def test_for_you_section_uses_polite_home_title(self):
+        section = android_bridge._home_section(
+            'for_you', '为你推荐', None, None, [], feed=True)
+
+        self.assertEqual(section['title'], '为您推荐')
+        self.assertEqual(section['key'], 'for_you')
+        self.assertTrue(section['feed'])
+
+    def test_home_avoid_tags_match_case_insensitively(self):
+        class UserData(object):
+            def interests(self, state):
+                self.state = state
+                return [{'avoid_tags': ['School', '校园']}]
+
+        userdata = UserData()
+        avoid = android_bridge._home_avoid_tags(userdata)
+
+        self.assertEqual(userdata.state, 'dislike')
+        self.assertEqual(avoid, {'school', '校园'})
+        self.assertTrue(android_bridge._home_item_has_avoid_tag(
+            {'tags': ['SCHOOL']}, avoid))
+        self.assertFalse(android_bridge._home_item_has_avoid_tag(
+            {'tags': ['纯爱']}, avoid))
+
+    def test_interest_tags_reads_full_album_detail_without_opening_it(self):
+        class Service(object):
+            userdata = None
+
+            def extract_id(self, value):
+                return str(value or '').replace('JM', '')
+
+            def album_detail(self, album_id):
+                self.requested = album_id
+                return {'tags': ['校园', '校园', ' 纯爱 ', '']}
+
+        service = Service()
+        with patch.object(
+                android_bridge, '_require_service', return_value=service), \
+                patch.object(android_bridge, '_emit') as emit:
+            android_bridge._do_interest_tags({'id': 'JM12345', 'seq': 7})
+
+        self.assertEqual(service.requested, '12345')
+        emit.assert_called_once_with({
+            'kind': 'interestTags',
+            'id': '12345',
+            'tags': ['校园', '纯爱'],
+            'seq': 7,
+        })
+
+    def test_download_reuses_online_photo_cache_without_refetching(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cache = os.path.join(temp, '.online', '12345', '67890')
+            os.makedirs(cache)
+            first = os.path.join(cache, '00001.jpg')
+            second = os.path.join(cache, '00002.jpg')
+            with open(first, 'wb') as stream:
+                stream.write(b'first')
+            with open(second, 'wb') as stream:
+                stream.write(b'second')
+
+            class Image(object):
+                def __init__(self, index):
+                    self.index = index
+
+            class Photo(list):
+                album_id = '12345'
+                photo_id = '67890'
+
+            class Option(object):
+                def decide_image_filepath(self, image):
+                    return os.path.join(
+                        temp, 'download', '001.jpg'
+                        if image.index == 0 else '002.jpg')
+
+            photo = Photo([Image(0), Image(1)])
+            old_dir = android_bridge._download_dir
+            android_bridge._download_dir = temp
+            try:
+                reused = android_bridge._seed_download_from_online_cache(
+                    photo, Option())
+            finally:
+                android_bridge._download_dir = old_dir
+
+            self.assertEqual(reused, 2)
+            with open(os.path.join(temp, 'download', '001.jpg'), 'rb') as stream:
+                self.assertEqual(stream.read(), b'first')
+            with open(os.path.join(temp, 'download', '002.jpg'), 'rb') as stream:
+                self.assertEqual(stream.read(), b'second')
+
+    def test_interest_preferences_aggregate_avoid_tags(self):
+        class UserData(object):
+            def interests(self, state):
+                self.state = state
+                return [
+                    {'avoid_tags': ['校园', '纯爱']},
+                    {'avoid_tags': ['校园', '猎奇']},
+                ]
+
+        userdata = UserData()
+        with patch.object(
+                android_bridge, '_require_userdata', return_value=userdata), \
+                patch.object(android_bridge, '_emit') as emit:
+            android_bridge._do_interest_preferences()
+
+        self.assertEqual(userdata.state, 'dislike')
+        emit.assert_called_once_with({
+            'kind': 'interestPreferences',
+            'tags': [
+                {'tag': '校园', 'count': 2},
+                {'tag': '猎奇', 'count': 1},
+                {'tag': '纯爱', 'count': 1},
+            ],
+            'operation': 'load',
+        })
 
     def test_feed_pattern_takes_six_interest_three_ranking_one_explore(self):
         state = {

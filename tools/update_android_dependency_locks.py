@@ -25,7 +25,7 @@ PURE_PACKAGES = {
     'certifi': '2026.11.20',
     'charset-normalizer': '3.5.3',
     'idna': '3.22',
-    'jmcomic': '2.7.16',
+    'jmcomic': '2.7.17',
     'requests': '2.34.2',
     'urllib3': '2.8.1',
 }

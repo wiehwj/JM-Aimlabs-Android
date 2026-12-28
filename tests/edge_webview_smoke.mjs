@@ -237,6 +237,26 @@ try {
     assert.equal(searchEntry.discoverVisible, true);
     assert.equal(searchEntry.activeId, 'search-query');
     assert.equal(searchEntry.sentSearch, false);
+    const searchShape = await cdp.evaluate(`(() => {
+        const button = document.getElementById('btn-search');
+        const bar = button.closest('.search-bar');
+        const buttonRect = button.getBoundingClientRect();
+        const barRect = bar.getBoundingClientRect();
+        return {
+            buttonHeight: buttonRect.height,
+            buttonRadius: parseFloat(getComputedStyle(button).borderTopLeftRadius),
+            barHeight: barRect.height,
+            barRadius: parseFloat(getComputedStyle(bar).borderTopLeftRadius)
+        };
+    })()`);
+    assert(
+        searchShape.buttonRadius >= searchShape.buttonHeight / 2,
+        JSON.stringify(searchShape),
+    );
+    assert(
+        searchShape.barRadius >= searchShape.barHeight / 2,
+        JSON.stringify(searchShape),
+    );
 
     await cdp.evaluate(`
         document.querySelector('#tabbar .pt-tab[data-key="home"]').click();
@@ -384,10 +404,34 @@ try {
         var current = document.querySelector('.reel-card.feed-current');
         current.querySelector('.btn.ghost').click();
     `);
-    await sleep(120);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('home-interest-sheet').classList.contains('is-open') && " +
+            "document.getElementById('home-interest-sheet-title').textContent === '为什么不感兴趣？'"),
+        'discover dislike feedback');
+    const discoverFeedback = await cdp.evaluate(`({
+        cards: document.querySelectorAll('#feed-inner .reel-card').length,
+        submitted: window.__nativeCalls.some((x) =>
+            x.action === 'interest' && x.state === 'dislike')
+    })`);
+    assert.equal(discoverFeedback.cards, beforeDislike, JSON.stringify(discoverFeedback));
+    assert.equal(discoverFeedback.submitted, false, JSON.stringify(discoverFeedback));
+    await cdp.evaluate(`(() => {
+        document.querySelector('#home-interest-reasons .home-interest-pick').click();
+        document.querySelector('#home-interest-tags .home-interest-pick').click();
+        document.getElementById('btn-home-interest-dislike-confirm').click();
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(`
+            document.querySelectorAll('#feed-inner .reel-card').length < ${beforeDislike}
+        `),
+        'discover card removed after feedback',
+    );
     const dislike = await cdp.evaluate(`({
         cards: document.querySelectorAll('#feed-inner .reel-card').length,
-        call: window.__nativeCalls.some((x) => x.action === 'interest' && x.state === 'dislike'),
+        call: window.__nativeCalls.some((x) =>
+            x.action === 'interest' && x.state === 'dislike' &&
+            x.reasons.length > 0 && x.avoidTags.length > 0),
         toast: document.getElementById('toast').textContent
     })`);
     assert(dislike.cards < beforeDislike);

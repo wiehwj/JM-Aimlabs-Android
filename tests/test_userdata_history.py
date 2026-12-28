@@ -18,6 +18,41 @@ class UserDataHistoryTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_dislike_feedback_persists_reasons_and_avoid_tags(self):
+        state = self.store.set_interest(
+            '12345', 'dislike', title='Example',
+            tags=['校园', '画风测试'],
+            reasons=['画风不喜欢', '画风不喜欢'],
+            avoid_tags=['校园', '校园'])
+
+        self.assertEqual(state, 'dislike')
+        entry = self.store.interests('dislike')[0]
+        self.assertEqual(entry['reasons'], ['画风不喜欢'])
+        self.assertEqual(entry['avoid_tags'], ['校园'])
+
+        self.store.set_interest('12345', 'dislike', title='Updated')
+        preserved = self.store.interests('dislike')[0]
+        self.assertEqual(preserved['title'], 'Updated')
+        self.assertEqual(preserved['reasons'], ['画风不喜欢'])
+        self.assertEqual(preserved['avoid_tags'], ['校园'])
+
+    def test_avoid_tags_can_be_removed_and_cleared(self):
+        self.store.set_interest(
+            '1', 'dislike', avoid_tags=['校园', '猎奇'])
+        self.store.set_interest(
+            '2', 'dislike', avoid_tags=['校园', '纯爱'])
+
+        self.assertEqual(self.store.remove_avoid_tag('校园'), 2)
+        entries = {entry['id']: entry
+                   for entry in self.store.interests('dislike')}
+        self.assertEqual(entries['1']['avoid_tags'], ['猎奇'])
+        self.assertEqual(entries['2']['avoid_tags'], ['纯爱'])
+
+        self.assertEqual(self.store.clear_avoid_tags(), 2)
+        self.assertTrue(all(
+            entry['avoid_tags'] == []
+            for entry in self.store.interests('dislike')))
+
     def test_upsert_deduplicates_moves_first_and_preserves_empty_metadata(self):
         with patch('core.jm_userdata.time.time',
                    side_effect=[100.0, 150.0, 200.0]):

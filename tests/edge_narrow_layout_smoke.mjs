@@ -153,7 +153,7 @@ try {
         button.width >= 45.5 && button.width <= 46.5 &&
         button.height >= 45.5 && button.height <= 46.5),
         JSON.stringify(home.quickButtons));
-    assert(home.quick.width >= 260 && home.quick.width <= 280,
+    assert(home.quick.width >= 280 && home.quick.width <= 290,
         JSON.stringify(home.quick));
     assert(home.quick.x - home.body.x >= 10 &&
         home.body.x + home.body.width - (home.quick.x + home.quick.width) >= 10,

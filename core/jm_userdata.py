@@ -248,7 +248,7 @@ class JmUserData(object):
         return ''
 
     def set_interest(self, album_id, state, title='', tags=None,
-                     authors=None):
+                     authors=None, reasons=None, avoid_tags=None):
         """记录对某本子的兴趣：like / dislike / 空（清除）。返回最终状态。"""
         aid = str(album_id or '').strip()
         if not aid:
@@ -270,6 +270,11 @@ class JmUserData(object):
                         old.get('tags')),
                     'authors': self._clean_authors(authors) or \
                         self._clean_authors(old.get('authors')),
+                    'reasons': self._clean_tags(reasons) if reasons is not None
+                    else self._clean_tags(old.get('reasons')),
+                    'avoid_tags': self._clean_tags(avoid_tags)
+                    if avoid_tags is not None
+                    else self._clean_tags(old.get('avoid_tags')),
                     'updated_at': time.time(),
                 }
                 interests[aid] = entry
@@ -305,6 +310,8 @@ class JmUserData(object):
                     continue
                 item['tags'] = self._clean_tags(item.get('tags'))
                 item['authors'] = self._clean_authors(item.get('authors'))
+                item['reasons'] = self._clean_tags(item.get('reasons'))
+                item['avoid_tags'] = self._clean_tags(item.get('avoid_tags'))
                 try:
                     item['updated_at'] = float(item.get('updated_at') or 0)
                 except Exception:
@@ -315,6 +322,51 @@ class JmUserData(object):
 
     def disliked_ids(self):
         return {e['id'] for e in self.interests('dislike') if e.get('id')}
+
+    def remove_avoid_tag(self, tag):
+        """从所有不感兴趣记录中移除一个标签，返回受影响记录数。"""
+        wanted = str(tag or '').strip()
+        if not wanted:
+            return 0
+        wanted_key = wanted.lower()
+        changed = 0
+        with self._lock:
+            data = self._read()
+            for entry in (data.get('interests') or {}).values():
+                if not isinstance(entry, dict):
+                    continue
+                if self._clean_interest_state(entry.get('state')) != 'dislike':
+                    continue
+                old_tags = self._clean_tags(entry.get('avoid_tags'))
+                new_tags = [value for value in old_tags
+                            if value.lower() != wanted_key]
+                if new_tags != old_tags:
+                    entry['avoid_tags'] = new_tags
+                    entry['updated_at'] = time.time()
+                    changed += 1
+            if changed:
+                data['version'] = self.VERSION
+                self._write(data)
+        return changed
+
+    def clear_avoid_tags(self):
+        """清空所有不感兴趣记录里的屏蔽标签，返回受影响记录数。"""
+        changed = 0
+        with self._lock:
+            data = self._read()
+            for entry in (data.get('interests') or {}).values():
+                if not isinstance(entry, dict):
+                    continue
+                if self._clean_interest_state(entry.get('state')) != 'dislike':
+                    continue
+                if self._clean_tags(entry.get('avoid_tags')):
+                    entry['avoid_tags'] = []
+                    entry['updated_at'] = time.time()
+                    changed += 1
+            if changed:
+                data['version'] = self.VERSION
+                self._write(data)
+        return changed
 
     # ------------------------------------------------------------------
     # 搜索历史（热门搜索之外的「最近搜索」）

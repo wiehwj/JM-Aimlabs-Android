@@ -33,13 +33,17 @@ android_bridge —— Chaquopy 桥接层。
                          "total": 234, "photoIndex": 3, "photoCount": 10,
                          "albumIndex": 1, "albumTotal": 2}
     {"kind": "downloadStarted", "total": n}
+    {"kind": "downloadPaused"}
+    {"kind": "downloadResumed"}
     {"kind": "downloadCancelling"}
     {"kind": "downloadDone",    "ok": n, "fail": n, "cancelled": bool}
+    {"kind": "coverDownloaded", "id": "350234", "path": "...", "name": "..."}
+    {"kind": "coverDownloadError", "id": "350234", "message": "..."}
     {"kind": "library",        "items": [...]}
     {"kind": "migrationDone",  "imported": n, "updated": n,
                                "online": n, "total": n}
-    {"kind": "libraryImages",  "id": "...", "title": "...", "images": [...],
-                              "progress": {...}}
+    {"kind": "libraryImages",  "id": "...", "seq": n, "title": "...",
+                              "images": [...], "progress": {...}}
     {"kind": "onlineImages",   "seq": n, "id": "...", "title": "...",
                               "photoIndex": 0, "photoCount": 5,
                               "totalPages": 24, "display": "paged|scroll",
@@ -115,11 +119,14 @@ android_bridge —— Chaquopy 桥接层。
     {"action": "download",  "ids": ["350234", ...]}
     {"action": "downloadPhoto", "id": "350234", "photoId": "350235",
      "title": "第 1 话", "albumTitle": "..."}
+    {"action": "downloadCover", "id": "350234", "title": "本子标题"}
+    {"action": "pause"}
+    {"action": "resume"}
     {"action": "cancel"}
     {"action": "openDir"}
     {"action": "library"}
     {"action": "libraryMigrate"}
-    {"action": "libraryView",   "id": "350234"}
+    {"action": "libraryView",   "id": "350234", "seq": 1}
     {"action": "libraryOpen",   "id": "350234"}
     {"action": "libraryDelete", "id": "350234"}
     {"action": "libraryDeleteMany", "ids": ["350234", "350235"]}
@@ -207,6 +214,7 @@ _lock = threading.Lock()
 _state = {
     'running': False,       # 是否有下载在进行
     'cancel': False,        # 用户是否点了取消
+    'paused': False,        # 用户是否暂停；恢复后继续同一任务
     'control': None,        # jmcomic DownloadControl
     'thread': None,
     'persist_on_stop': False,
@@ -522,6 +530,7 @@ def shutdown():
     # 删除任务文件，二者必须区分。
     _state['persist_on_stop'] = True
     _state['cancel'] = True
+    _state['paused'] = False
     control = _state.get('control')
     if control is not None:
         try:
@@ -590,8 +599,16 @@ def handle(payload):
             _do_detail(req)
         elif action == 'comments':
             _do_comments(req)
+        elif action == 'interestTags':
+            _do_interest_tags(req)
         elif action == 'interest':
             _do_interest(req)
+        elif action == 'interestPreferences':
+            _do_interest_preferences()
+        elif action == 'interestAvoidRemove':
+            _do_interest_avoid_remove(req)
+        elif action == 'interestAvoidClear':
+            _do_interest_avoid_clear()
         elif action == 'discover':
             _do_discover(req)
         elif action == 'saveSearch':
@@ -602,8 +619,14 @@ def handle(payload):
             _do_download(req)
         elif action == 'downloadPhoto':
             _do_download_photo(req)
+        elif action == 'downloadCover':
+            _do_download_cover(req)
         elif action == 'cancel':
             _do_cancel()
+        elif action == 'pause':
+            _do_pause()
+        elif action == 'resume':
+            _do_resume()
         elif action == 'openDir':
             _emit({'kind': 'log', 'level': 'INFO',
                    'message': '下载目录：{}'.format(_download_dir)})
@@ -1080,14 +1103,16 @@ def _do_cloud(action, req):
 
 def _do_set_config(new_cfg):
     svc = _require_service()
-    allowed = ('export_mode', 'image_suffix', 'client_impl',
+    allowed = ('export_mode', 'image_suffix', 'save_cover_file',
+               'metadata_comicinfo', 'metadata_calibre', 'client_impl',
                'photo_thread', 'image_thread', 'retry_times', 'normalize_zh',
                'delete_images_after_export',
                'bottom_tabs', 'quick_icons', 'reader_mode',
-               'long_scroll', 'split_long')
+               'long_scroll', 'split_long', 'detail_cover_long_press')
     for k in allowed:
         if k in new_cfg and new_cfg[k] is not None or (k == 'normalize_zh' and k in new_cfg):
-            if k == 'delete_images_after_export':
+            if k in ('delete_images_after_export',
+                     'detail_cover_long_press'):
                 svc.config[k] = bool(new_cfg[k])
             else:
                 svc.config[k] = new_cfg[k]
@@ -1312,6 +1337,8 @@ def _write_home_cache(date, sections):
 
 
 def _home_section(key, title, kind, category, items, **extra):
+    if key == 'for_you':
+        title = '为您推荐'
     section = {'key': key, 'title': title, 'kind': kind,
                'category': category, 'items': items}
     section.update(extra)
@@ -1429,6 +1456,32 @@ def _home_history_entries(svc):
     return out
 
 
+def _home_avoid_tags(userdata):
+    """汇总用户主动勾选“不感兴趣”的标签，统一做大小写无关匹配。"""
+    if userdata is None:
+        return set()
+    try:
+        entries = userdata.interests('dislike')
+    except Exception:
+        return set()
+    blocked = set()
+    for entry in entries or []:
+        for raw in entry.get('avoid_tags') or []:
+            tag = str(raw or '').strip().lower()
+            if tag:
+                blocked.add(tag)
+    return blocked
+
+
+def _home_item_has_avoid_tag(item, avoid_tags):
+    if not avoid_tags or not isinstance(item, dict):
+        return False
+    return any(
+        str(tag or '').strip().lower() in avoid_tags
+        for tag in (item.get('tags') or [])
+    )
+
+
 def _home_personal_pool(svc):
     """用收藏/感兴趣标签、作者 + 观看历史作者/标题做站内搜索，得到兴趣候选池。"""
     if _recommend is None:
@@ -1469,6 +1522,10 @@ def _home_personal_pool(svc):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         for items in ex.map(lambda t: job(t[0], t[1]), terms[:4]):
             pool.extend(items or [])
+    avoid_tags = _home_avoid_tags(ud)
+    if avoid_tags:
+        pool = [entry for entry in pool
+                if not _home_item_has_avoid_tag(entry, avoid_tags)]
     return pool
 
 
@@ -1491,6 +1548,12 @@ def _home_daily(svc, pool, top_ids, personal_pool=None, exclude_ids=None):
             disliked = ud.disliked_ids()
         except Exception:
             disliked = set()
+    avoid_tags = _home_avoid_tags(ud)
+    if avoid_tags:
+        personal_pool = [entry for entry in (personal_pool or [])
+                         if not _home_item_has_avoid_tag(entry, avoid_tags)]
+        pool = [entry for entry in (pool or [])
+                if not _home_item_has_avoid_tag(entry, avoid_tags)]
     # 日推排除已下载与「不感兴趣」；兴趣词只来自收藏与「进度 > 50%」的观看历史。
     blocked_ids = (set(top_ids or set()) | prev_ids | disliked |
                    set(downloaded['ids']))
@@ -1503,6 +1566,8 @@ def _home_daily(svc, pool, top_ids, personal_pool=None, exclude_ids=None):
         for e in source:
             aid = str(e.get('id') or '')
             if not aid or aid in seen or aid in blocked_ids:
+                continue
+            if _home_item_has_avoid_tag(e, avoid_tags):
                 continue
             seen.add(aid)
             cand_ids.append(aid)
@@ -1564,6 +1629,7 @@ def _home_for_you(svc, personal_pool, pool, exclude_ids=None, limit=9):
             disliked = ud.disliked_ids()
         except Exception:
             pass
+    avoid_tags = _home_avoid_tags(ud)
     liked_ids = {str(e.get('id')) for e in liked_entries if e.get('id')}
     downloaded = _home_downloaded_fingerprints(svc)
     blocked_ids = (set(str(x) for x in (exclude_ids or [])) |
@@ -1576,6 +1642,8 @@ def _home_for_you(svc, personal_pool, pool, exclude_ids=None, limit=9):
         for entry in items or []:
             aid = str(entry.get('id') or '')
             if not aid or aid in blocked_ids:
+                continue
+            if _home_item_has_avoid_tag(entry, avoid_tags):
                 continue
             key = _recommend.title_key(entry.get('title'))
             if key and key in blocked_titles:
@@ -1700,7 +1768,7 @@ def _home_top_sections(svc, on_section=None, exclude_ids=None):
         svc, results.get('personal_pool') or [], pool,
         exclude_ids=exclude_for_you, limit=9)
     for_you_section = _home_section(
-        'for_you', '为你推荐', None, None, for_you, feed=True)
+        'for_you', '为您推荐', None, None, for_you, feed=True)
     if for_you and on_section is not None:
         # 晚到但排在最前：前端按 order 插入，-1 始终位于每日推荐之上
         on_section(-1, for_you_section)
@@ -1977,6 +2045,44 @@ def _do_detail(req):
         ).start()
 
 
+def _do_interest_tags(req):
+    """为首页长按偏好面板读取作品的完整标签，不打开详情也不记观看历史。"""
+    req = req or {}
+    seq = _seq_from_request(req)
+    album_id = ''
+    try:
+        svc = _require_service()
+        album_id = svc.extract_id(str(req.get('id') or ''))
+        if not album_id:
+            raise ValueError('请输入有效的本子 ID（5 位以上数字）')
+        data = svc.album_detail(album_id) or {}
+        tags = []
+        seen = set()
+        for raw in data.get('tags') or []:
+            tag = str(raw or '').strip()
+            key = tag.lower()
+            if not tag or key in seen:
+                continue
+            seen.add(key)
+            tags.append(tag)
+            if len(tags) >= 32:
+                break
+        _emit({
+            'kind': 'interestTags',
+            'id': album_id,
+            'tags': tags,
+            'seq': seq,
+        })
+    except Exception as e:
+        _emit({
+            'kind': 'interestTags',
+            'id': album_id,
+            'tags': [],
+            'seq': seq,
+            'error': _friendly(e),
+        })
+
+
 def _do_comments(req):
     """详情页评论区：只读取，不发表。"""
     seq = 0
@@ -2026,6 +2132,17 @@ def _purge_home_cache_id(album_id):
         pass
 
 
+def _clear_home_cache_file():
+    path = _home_cache_path()
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        os.remove(path)
+        return True
+    except Exception:
+        return False
+
+
 def _do_interest(req):
     """感兴趣 / 不感兴趣：写入本地信号，并让首页推荐在下次进入时重算。"""
     svc = _require_service()
@@ -2034,16 +2151,31 @@ def _do_interest(req):
     if not album_id:
         _emit({'kind': 'error', 'message': '请输入有效的本子 ID（5 位以上数字）'})
         return
+    interest_args = {}
+    if 'reasons' in req:
+        interest_args['reasons'] = req.get('reasons') or []
+    if 'avoidTags' in req:
+        interest_args['avoid_tags'] = req.get('avoidTags') or []
     state = ud.set_interest(
         album_id, req.get('state'),
         title=req.get('title') or '',
         tags=req.get('tags') or [],
         authors=req.get('authors') or [],
+        **interest_args
     )
     _mark_feed_dirty()
     if state == 'dislike':
-        # 先摘掉缓存里的这一本：下次进首页立即消失，不必等推荐重算
-        _purge_home_cache_id(album_id)
+        if interest_args.get('avoid_tags'):
+            # 选了标签偏好时必须让缓存整体失效，下一次首页才能按标签重算。
+            path = _home_cache_path()
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+        else:
+            # 未选标签时只摘掉当前这一本，其他缓存结果继续复用。
+            _purge_home_cache_id(album_id)
     elif state == 'like':
         # 感兴趣改变权重：废弃当天缓存，下次进入首页按新信号重新生成
         path = _home_cache_path()
@@ -2056,6 +2188,47 @@ def _do_interest(req):
     _log('兴趣标记：JM{} → {}'.format(
         album_id, '感兴趣' if state == 'like' else
         ('不感兴趣' if state == 'dislike' else '已清除')), 'INFO')
+
+
+def _do_interest_preferences(operation=''):
+    data = _require_userdata()
+    grouped = {}
+    for entry in data.interests('dislike'):
+        for raw in entry.get('avoid_tags') or []:
+            tag = str(raw or '').strip()
+            if not tag:
+                continue
+            key = tag.lower()
+            record = grouped.setdefault(key, {'tag': tag, 'count': 0})
+            record['count'] += 1
+    tags = sorted(grouped.values(), key=lambda item: (-item['count'],
+                                                       item['tag'].lower()))
+    _emit({
+        'kind': 'interestPreferences',
+        'tags': tags,
+        'operation': operation or 'load',
+    })
+
+
+def _do_interest_avoid_remove(req):
+    tag = str((req or {}).get('tag') or '').strip()
+    changed = _require_userdata().remove_avoid_tag(tag) if tag else 0
+    if changed:
+        _mark_feed_dirty()
+        _clear_home_cache_file()
+    _do_interest_preferences('remove')
+    if changed:
+        _log("已恢复推荐标签：{}".format(tag), 'SUCCESS')
+
+
+def _do_interest_avoid_clear():
+    changed = _require_userdata().clear_avoid_tags()
+    if changed:
+        _mark_feed_dirty()
+        _clear_home_cache_file()
+    _do_interest_preferences('clear')
+    if changed:
+        _log("已恢复全部推荐标签（{} 条记录）".format(changed), 'SUCCESS')
 
 
 # ----------------------------------------------------------------------
@@ -2397,6 +2570,78 @@ def _fetch_cover(aid, timeout=6):
         except Exception:
             continue
     return ''
+
+
+def _trim_utf8_label(text, max_bytes=150):
+    value = str(text or '')
+    while value and len(value.encode('utf-8')) > max_bytes:
+        value = value[:-1]
+    return value.rstrip(' .')
+
+
+def _cover_download_filename(aid, title, ext):
+    clean = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(title or ''))
+    clean = re.sub(r'[\\/:*?"<>|]+', ' ', clean)
+    clean = re.sub(r'\s+', ' ', clean).strip(' .')
+    clean = _trim_utf8_label(clean, 130)
+    label = '[JM{}] {} 封面'.format(aid, clean) if clean \
+        else '[JM{}] 封面'.format(aid)
+    return _trim_utf8_label(label, 190) + ext
+
+
+def _do_download_cover(req=None):
+    """把详情页封面另存到下载目录，不改书架或整本下载文件。"""
+    req = req if isinstance(req, dict) else {}
+    raw_id = str(req.get('id') or '').strip()
+    match = re.fullmatch(r'(?:JM)?(\d{1,32})', raw_id, re.I)
+    aid = match.group(1) if match else ''
+    if not aid:
+        _emit({'kind': 'coverDownloadError', 'id': raw_id,
+               'message': '无效的本子 ID，无法下载封面'})
+        return
+    if not _download_dir:
+        _emit({'kind': 'coverDownloadError', 'id': aid,
+               'message': '下载目录不可用'})
+        return
+    try:
+        cached = _fetch_cover(aid, timeout=8)
+        cached_rel = _rel_to_download(
+            os.path.join(_download_dir, *str(cached or '').split('/')))
+        if not cached_rel or not cached_rel.startswith(_COVER_DIR_NAME + '/'):
+            raise RuntimeError('封面源文件不可用')
+        source = os.path.join(_download_dir, *cached_rel.split('/'))
+        if not os.path.isfile(source) or os.path.getsize(source) <= 0:
+            raise RuntimeError('封面源文件为空')
+        ext = os.path.splitext(cached_rel)[1].lower()
+        if ext not in _IMAGE_EXTS:
+            ext = '.jpg'
+        filename = _cover_download_filename(
+            aid, req.get('title') or '', ext)
+        dest = os.path.join(_download_dir, filename)
+        if not _rel_to_download(dest):
+            raise RuntimeError('封面路径越过下载目录')
+        tmp = dest + '.tmp'
+        try:
+            shutil.copyfile(source, tmp)
+            os.replace(tmp, dest)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+        rel = _rel_to_download(dest)
+        _emit({
+            'kind': 'coverDownloaded',
+            'id': aid,
+            'path': rel,
+            'name': filename,
+        })
+        _log("封面已保存：{}".format(filename), 'SUCCESS')
+    except Exception as e:
+        _emit({'kind': 'coverDownloadError', 'id': aid,
+               'message': '封面下载失败，请稍后重试'})
+        _log("封面下载失败：{}".format(_friendly(e)), 'WARN')
 
 
 _COVER_POOL = None
@@ -2995,6 +3240,77 @@ def _online_album_images(album_id):
 
     ordered = sorted(by_page.items(), key=sort_key)
     return [path for _key, path in ordered]
+
+
+def _seed_download_from_online_cache(photo, option, save_dir=None):
+    """把在线阅读缓存复制到 jmcomic 的正式下载路径。
+
+    jmcomic 默认按目标文件是否已存在跳过网络下载。复制成功后再交给原
+    downloader，既能复用已看过的图片，也继续生成 PDF/ZIP、封面与元数据。
+    """
+    if photo is None or option is None or not _download_dir:
+        return 0
+    aid = _ascii_numeric_id(getattr(photo, 'album_id', ''))
+    pid = _ascii_numeric_id(getattr(photo, 'photo_id', ''))
+    if not aid or not pid:
+        return 0
+    cache_dir = os.path.join(
+        _download_dir, _ONLINE_CACHE_DIR_NAME, aid, pid)
+    cached = _online_photo_images(cache_dir)
+    if not cached:
+        return 0
+    by_index = {}
+    for path in cached:
+        index = _online_page_index(path)
+        if index is not None:
+            by_index.setdefault(index, []).append(path)
+    if not by_index and len(cached):
+        # 旧缓存文件名不符合页码约定时，仅在总数吻合时按排序复用。
+        try:
+            if len(cached) == len(photo):
+                by_index = {i: [path] for i, path in enumerate(cached)}
+        except Exception:
+            by_index = {}
+    reused = 0
+    try:
+        images = list(photo)
+    except Exception:
+        images = []
+    for index, image in enumerate(images):
+        candidates = by_index.get(index) or []
+        if not candidates:
+            continue
+        try:
+            destination = option.decide_image_filepath(image)
+        except Exception:
+            continue
+        if not destination:
+            continue
+        if os.path.isfile(destination) and os.path.getsize(destination) > 0:
+            reused += 1
+            continue
+        dst_ext = os.path.splitext(destination)[1].lower()
+        source = None
+        for candidate in candidates:
+            src_ext = os.path.splitext(candidate)[1].lower()
+            same = src_ext == dst_ext or {
+                src_ext, dst_ext
+            } == {'.jpg', '.jpeg'}
+            if same and os.path.isfile(candidate):
+                source = candidate
+                break
+        if not source:
+            continue
+        try:
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            shutil.copy2(source, destination)
+            reused += 1
+        except Exception:
+            continue
+    if reused:
+        _log("复用在线阅读缓存：JM{} 章节 {} 共 {} 页".format(
+            aid, pid, reused), 'INFO')
+    return reused
 
 
 class _OnlinePhotoStream:
@@ -3673,6 +3989,10 @@ def _do_library_view(req):
     lib = _require_library()
     svc = _require_service()
     aid = str(req.get('id') or '')
+    try:
+        request_seq = int(req.get('seq') or 0)
+    except Exception:
+        request_seq = 0
     entry = lib.get(aid)
     if entry is None:
         _emit({'kind': 'error', 'message': '书架中没有这个本子：{}'.format(aid)})
@@ -3690,7 +4010,7 @@ def _do_library_view(req):
             _emit({'kind': 'libraryImages', 'id': aid,
                    'title': entry.get('title') or aid,
                    'display': display, 'images': payload,
-                   'progress': progress})
+                   'progress': progress, 'seq': request_seq})
             return
 
     primary = lib.primary_file(aid)
@@ -3707,7 +4027,7 @@ def _do_library_view(req):
                 _emit({'kind': 'libraryImages', 'id': aid,
                        'title': entry.get('title') or aid,
                        'display': display, 'images': payload,
-                       'progress': progress})
+                       'progress': progress, 'seq': request_seq})
                 return
         rel = _rel_to_download(primary)
         if rel:
@@ -3731,7 +4051,8 @@ def _do_library_view(req):
                 _remember_library_history(entry)
                 _emit({'kind': 'libraryImages', 'id': aid,
                        'title': title, 'display': display,
-                       'images': payload, 'progress': progress})
+                       'images': payload, 'progress': progress,
+                       'seq': request_seq})
                 return
             if ext == '.pdf':
                 # 在线阅读已经把这本子的图片缓存在 .online 里。如果缓存完整，
@@ -3754,7 +4075,8 @@ def _do_library_view(req):
                         _emit({'kind': 'libraryImages', 'id': aid,
                                'title': title, 'display': display,
                                'images': payload,
-                               'progress': cached_progress})
+                               'progress': cached_progress,
+                               'seq': request_seq})
                         return
                 # Kotlin PdfRenderer 渲染成逐页 PNG 后回推 libraryImages。
                 # 进度一并透传：早期版本在这里丢掉了 progress，PDF 永远从
@@ -3765,7 +4087,7 @@ def _do_library_view(req):
                 _log("正在渲染 PDF：{}".format(os.path.basename(primary)))
                 _emit({'kind': 'renderPdf', 'path': rel, 'title': title,
                        'id': aid, 'display': 'scroll',
-                       'progress': progress})
+                       'progress': progress, 'seq': request_seq})
                 return
             # 其他格式仍交给系统（如 7z，当前构建不支持）
             _remember_library_history(entry)
@@ -4622,6 +4944,130 @@ def _download_item_label(item):
     return 'JM' + str(item.get('id') or '')
 
 
+def _download_pause_gate():
+    """在工作线程入口阻塞暂停；取消或恢复后立即放行。"""
+    while True:
+        with _lock:
+            paused = bool(_state.get('paused'))
+            cancelled = bool(_state.get('cancel'))
+        if not paused or cancelled:
+            return
+        time.sleep(0.06)
+
+
+def _snapshot_download_root_entries():
+    """记录下载目录顶层原有条目，取消时用于保护同名旧导出。"""
+    baseline = set()
+    if not _download_dir:
+        return baseline
+    try:
+        for name in os.listdir(_download_dir):
+            baseline.add(_real_cache_path(os.path.join(_download_dir, name)))
+    except Exception:
+        pass
+    return baseline
+
+
+def _cleanup_cancelled_download_artifacts(capture):
+    """只删除当前未完成项本次新增的产物，保留旧文件、缓存和书架内容。"""
+    if not isinstance(capture, dict) or not _download_dir:
+        return 0
+    protected = _library_referenced_paths()
+    initial = set()
+    for raw in capture.get('_initial_paths') or []:
+        if raw:
+            initial.add(_real_cache_path(raw))
+    baseline = set()
+    for raw in capture.get('_baseline_download_paths') or []:
+        if raw:
+            baseline.add(_real_cache_path(raw))
+    if not baseline:
+        baseline = _snapshot_download_root_entries()
+
+    candidates = {}
+
+    def add_candidate(path, skip_existing=True):
+        if not path:
+            return
+        raw = str(path)
+        real = _real_cache_path(raw)
+        if skip_existing and (real in initial or real in baseline):
+            return
+        rel = _rel_to_download(raw)
+        if not rel:
+            return
+        parts = rel.replace('\\', '/').split('/')
+        if (not parts or parts[0] in _READER_CACHE_DIRS or
+                parts[0] in (_COVER_DIR_NAME, '.covers')):
+            return
+        if _cache_path_protected(raw, protected):
+            return
+        candidates[real] = raw
+
+    for raw in capture.get('_image_paths') or []:
+        add_candidate(raw)
+    downloader = capture.get('_downloader')
+    for manifest in (getattr(downloader, 'manifest_dict', None) or {}).values():
+        for files in (getattr(manifest, 'export_filepath_dict', None) or {}).values():
+            if isinstance(files, (list, tuple)):
+                for path in files:
+                    add_candidate(path)
+            elif files:
+                add_candidate(files)
+        for path in (getattr(manifest, 'image_filepath_list', None) or []):
+            add_candidate(path)
+    metadata = getattr(downloader, 'metadata_filepath_dict', None) or {}
+    for files in metadata.values():
+        for path in files or []:
+            add_candidate(path)
+
+    root_keys = set()
+    for raw in capture.get('_cleanup_roots') or []:
+        if not raw:
+            continue
+        root = os.path.abspath(str(raw))
+        root_key = _real_cache_path(root)
+        if (root_key == _real_cache_path(_download_dir) or
+                not os.path.isdir(root) or not _rel_to_download(root)):
+            continue
+        root_keys.add(root_key)
+        try:
+            for current, _dirs, files in os.walk(root):
+                for name in files:
+                    add_candidate(os.path.join(current, name))
+        except Exception:
+            continue
+
+    removed = 0
+    for path in sorted(candidates.values(),
+                       key=lambda value: len(value), reverse=True):
+        if not os.path.isfile(path) or os.path.islink(path):
+            continue
+        try:
+            os.remove(path)
+            removed += 1
+        except Exception:
+            continue
+
+    for root in sorted(root_keys, key=len, reverse=True):
+        if not os.path.isdir(root):
+            continue
+        try:
+            for current, _dirs, _files in os.walk(root, topdown=False):
+                real = _real_cache_path(current)
+                if (real in initial or
+                        _cache_path_protected(current, protected)):
+                    continue
+                try:
+                    if not os.listdir(current):
+                        os.rmdir(current)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+    return removed
+
+
 def _start_download_task(task, resumed=False):
     """启动一个可恢复任务；返回 False 表示已有别的任务在运行。"""
     svc = _require_service()
@@ -4644,6 +5090,7 @@ def _start_download_task(task, resumed=False):
             raise
         _state['running'] = True
         _state['cancel'] = False
+        _state['paused'] = False
         _state['persist_on_stop'] = False
         _state['control'] = control
         _state['task'] = task
@@ -4686,6 +5133,7 @@ def _download_task_worker(task):
         'cancelled': False,
         'errors': [],
     }
+    active_capture = None
     try:
         download_album, option, extra_feat, fmt_label, cfg = \
             svc.prepare_download()
@@ -4693,12 +5141,17 @@ def _download_task_worker(task):
             for index, item in enumerate(items, 1):
                 if item.get('status') == 'completed':
                     continue
+                _download_pause_gate()
                 if _state.get('cancel'):
                     result['cancelled'] = True
                     break
                 item['status'] = 'pending'
                 _write_download_task(task)
                 label = _download_item_label(item)
+                active_capture = {
+                    '_baseline_download_paths':
+                        _snapshot_download_root_entries(),
+                }
                 try:
                     if item.get('kind') == 'photo':
                         svc.download_photo_one(
@@ -4709,6 +5162,9 @@ def _download_task_worker(task):
                             album_total=total,
                             album_title=item.get('albumTitle') or '',
                             photo_title=item.get('title') or '',
+                            seed_photo_cache=_seed_download_from_online_cache,
+                            pause_gate=_download_pause_gate,
+                            capture_out=active_capture,
                         )
                     else:
                         svc.download_one(
@@ -4717,8 +5173,12 @@ def _download_task_worker(task):
                             progress_cb=svc._emit_img_progress,
                             album_index=index,
                             album_total=total,
+                            seed_photo_cache=_seed_download_from_online_cache,
+                            pause_gate=_download_pause_gate,
+                            capture_out=active_capture,
                         )
                     item['status'] = 'completed'
+                    active_capture = None
                     result['ok'] += 1
                     _write_download_task(task)
                     _emit({
@@ -4762,6 +5222,7 @@ def _download_task_worker(task):
                 _write_download_task(task)
                 _log("应用退出，下载任务已保留，下次启动继续")
             else:
+                _cleanup_cancelled_download_artifacts(active_capture)
                 _remove_download_task()
                 _log("下载任务已取消并移除")
         else:
@@ -4775,6 +5236,7 @@ def _download_task_worker(task):
                 _write_download_task(task)
                 _log("应用退出，下载任务已保留，下次启动继续")
             else:
+                _cleanup_cancelled_download_artifacts(active_capture)
                 _remove_download_task()
                 _log("下载任务已取消并移除")
         else:
@@ -4799,6 +5261,7 @@ def _download_task_worker(task):
         })
         _state['running'] = False
         _state['cancel'] = False
+        _state['paused'] = False
         _state['persist_on_stop'] = False
         _state['control'] = None
         _state['task'] = None
@@ -4869,6 +5332,7 @@ def _do_cancel():
         if not _state['running']:
             return
         _state['cancel'] = True
+        _state['paused'] = False
         _state['persist_on_stop'] = False
         control = _state['control']
     # 先告诉 JS「已收到取消」：下载线程要等当前图片/章节收尾，
@@ -4880,3 +5344,21 @@ def _do_cancel():
         except Exception:
             pass
     _log("已请求取消下载", 'WARN')
+
+
+def _do_pause():
+    with _lock:
+        if not _state['running'] or _state['cancel']:
+            return
+        _state['paused'] = True
+    _emit({'kind': 'downloadPaused'})
+    _log("下载已暂停", 'INFO')
+
+
+def _do_resume():
+    with _lock:
+        if not _state['running'] or _state['cancel']:
+            return
+        _state['paused'] = False
+    _emit({'kind': 'downloadResumed'})
+    _log("下载已继续", 'INFO')

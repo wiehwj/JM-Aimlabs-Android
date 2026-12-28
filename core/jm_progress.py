@@ -91,7 +91,8 @@ def _is_compatible_downloader(cls):
 
 
 def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=None,
-                             cleanup_empty_dirs=False):
+                             cleanup_empty_dirs=False, seed_photo_cache=None,
+                             pause_gate=None):
     """构造一个带进度回调的 downloader 类。
 
     :param on_progress: 回调函数，接收 payload dict（见模块文档）
@@ -101,6 +102,11 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
                         ``photo_dirs``→ 每个章节的图片保存目录
                         ``finished``  → after_album 是否执行过
                         供书架记录元数据/删除路径使用。
+    :param seed_photo_cache: 可选回调 ``(photo, option, save_dir)``；在章节
+                        图片下载前把已有缓存复制到目标路径，供 downloader
+                        按文件存在跳过重复下载。
+    :param pause_gate:  可选回调；在章节/图片开始前调用，阻塞直到下载恢复或
+                        取消；取消后随后的 jmcomic 检查会抛出取消异常。
     :return: downloader 类；当前 jmcomic 不支持时为 None
     """
     if on_progress is None:
@@ -109,6 +115,39 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
     JmDownloader = _import_jm_downloader()
     if JmDownloader is None or not _is_compatible_downloader(JmDownloader):
         return None
+
+    def _normal_path(value):
+        try:
+            return os.path.normcase(os.path.realpath(str(value)))
+        except Exception:
+            return ''
+
+    def _remember_initial_tree(path):
+        """Record pre-existing paths so cancellation removes only new artifacts."""
+        if capture is None or not path:
+            return
+        root = _normal_path(path)
+        if not root:
+            return
+        try:
+            roots = capture.setdefault('_cleanup_roots', [])
+            seen_roots = capture.setdefault('_cleanup_root_keys', set())
+            if root in seen_roots:
+                return
+            seen_roots.add(root)
+            roots.append(root)
+            known = capture.setdefault('_initial_paths', set())
+            if os.path.exists(root):
+                known.add(root)
+            if not os.path.isdir(root):
+                return
+            for current, dirs, files in os.walk(root):
+                for name in dirs:
+                    known.add(_normal_path(os.path.join(current, name)))
+                for name in files:
+                    known.add(_normal_path(os.path.join(current, name)))
+        except Exception:
+            pass
 
     class _ProgressDownloader(JmDownloader):
         def __init__(self, option):
@@ -123,6 +162,15 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
             self._p_photo_count = 0
             self._p_photo_id = ''
             self._p_photo_title = ''
+            self._p_seed_photo_cache = seed_photo_cache
+            self._p_pause_gate = pause_gate
+
+        def _wait_if_paused(self):
+            if callable(self._p_pause_gate):
+                try:
+                    self._p_pause_gate()
+                except Exception:
+                    pass
 
         # ------------------------------------------------------------------
         # 事件发送
@@ -159,10 +207,22 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
         # jmcomic 回调
         # ------------------------------------------------------------------
         def before_album(self, album):
+            self._wait_if_paused()
+            if capture is not None:
+                # Snapshot every target chapter directory before any worker
+                # starts writing. Shared album directories are deduplicated.
+                try:
+                    for photo in album:
+                        target_dir = self.option.dir_rule.decide_image_save_dir(
+                            album, photo)
+                        _remember_initial_tree(target_dir)
+                except Exception:
+                    pass
             super(_ProgressDownloader, self).before_album(album)
             if capture is not None:
                 try:
                     capture['album'] = album
+                    capture['_downloader'] = self
                 except Exception:
                     pass
             total = 0
@@ -188,10 +248,32 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
             self._emit_progress('album', force=True)
 
         def before_photo(self, photo):
-            super(_ProgressDownloader, self).before_photo(photo)
+            self._wait_if_paused()
+            album = getattr(photo, 'from_album', None)
+            if album is None and capture is not None:
+                album = capture.get('album')
+            save_dir = ''
             if capture is not None:
                 try:
-                    d = getattr(photo, 'save_path', None)
+                    save_dir = self.option.dir_rule.decide_image_save_dir(
+                        album, photo)
+                except Exception:
+                    save_dir = getattr(photo, 'save_path', '') or ''
+                _remember_initial_tree(save_dir)
+            super(_ProgressDownloader, self).before_photo(photo)
+            if callable(self._p_seed_photo_cache):
+                try:
+                    if not save_dir:
+                        save_dir = self.option.dir_rule.decide_image_save_dir(
+                            album, photo)
+                    self._p_seed_photo_cache(photo, self.option, save_dir)
+                except Exception:
+                    # 缓存复用失败时保持正常网络下载，不阻断任务。
+                    pass
+            if capture is not None:
+                try:
+                    capture['_downloader'] = self
+                    d = save_dir or getattr(photo, 'save_path', None)
                     if d:
                         capture.setdefault('photo_dirs', []).append(d)
                 except Exception:
@@ -217,6 +299,16 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
             self._emit_progress('photo', force=True)
 
         def before_image(self, image, img_save_path):
+            self._wait_if_paused()
+            if capture is not None:
+                try:
+                    target = _normal_path(img_save_path)
+                    if target:
+                        paths = capture.setdefault('_image_paths', [])
+                        if target not in paths:
+                            paths.append(target)
+                except Exception:
+                    pass
             super(_ProgressDownloader, self).before_image(image, img_save_path)
             if capture is not None:
                 # 注意：不能用 photo.save_path —— jmcomic 的 check_photo()
@@ -239,8 +331,18 @@ def make_progress_downloader(on_progress, throttle=DEFAULT_THROTTLE, capture=Non
             # 最后一张图片务必发出去，避免进度条停在 99%
             self._emit_progress('image', force=finished)
 
+        def after_photo(self, photo):
+            self._wait_if_paused()
+            result = super(_ProgressDownloader, self).after_photo(photo)
+            self._wait_if_paused()
+            self.raise_if_cancelled()
+            return result
+
         def after_album(self, album):
+            self._wait_if_paused()
             super(_ProgressDownloader, self).after_album(album)
+            self._wait_if_paused()
+            self.raise_if_cancelled()
             if capture is not None:
                 capture['finished'] = True
             with self._p_lock:

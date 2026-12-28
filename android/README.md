@@ -1,7 +1,7 @@
 # JM-Aimlabs · Android 版
 
 > 本仓库是独立的 Android 客户端，不包含桌面端实现或 Windows 成品。应用采用：
-> **UI 用 WebView（HTML/CSS/JS，铜版画主题 v2.0：底部导航 + 懂车帝式排行榜 + 独立日志页 + 内置翻页阅读器） + 业务逻辑复用 Python（jmcomic）**。
+> **UI 用 WebView（HTML/CSS/JS，墨巷夜读主题：底部导航 + 排行榜 + 独立日志页 + 内置阅读器） + 业务逻辑复用 Python（jmcomic）**。
 
 ---
 
@@ -25,7 +25,7 @@
 │    ├── ImageDecodeBridge BitmapFactory 解码（兜底 Pillow 缺 WebP）│
 │    └── Chaquopy ──▶ android_bridge.py ──▶ jm_service.py        │
 │                                              │                │
-│                                         jmcomic 2.7.16        │
+│                                         jmcomic 2.7.17        │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -132,7 +132,7 @@ android/app/build/outputs/apk/release/app-release.apk
 
 **解决**：`tools/make_android_wheels.py` 生成纯 Python 占位包
 `curl_cffi-0.16.3`，名字/版本与真包一致（满足 pip），提供
-`curl_cffi.requests`（满足导入），并标记 `__is_stub__ = True`。jmcomic 2.7.16
+`curl_cffi.requests`（满足导入），并标记 `__is_stub__ = True`。jmcomic 2.7.17
 会向传输层传入 `discard_cookies`、`impersonate` 等 curl 专用参数；占位
 `Session` 与顶层请求函数会安全忽略这些参数并设置默认超时，继续由标准
 `requests` 完成 HTTP(S) 请求。
@@ -155,7 +155,7 @@ AttributeError: 'dict' object has no attribute 'extract_cookies'
 
 **解决**：旧版 jmcomic 使用
 `core/jm_service.py::register_fixed_requests_postman()` 注册的
-`requests-session-jmfix`（赋 dict 时自动转 cookiejar）。jmcomic 2.7.16 则
+`requests-session-jmfix`（赋 dict 时自动转 cookiejar）。jmcomic 2.7.17 则
 直接使用其内置 `jmcomic.common.Postmans`；Android 占位传输会兼容这些调用。
 两者都**不修改 jmcomic 源码**。
 
@@ -164,7 +164,7 @@ AttributeError: 'dict' object has no attribute 'extract_cookies'
 | 环境 | 选中后端 |
 |---|---|
 | 有真实 curl_cffi（PC 测试环境） | `curl_cffi` |
-| Android + jmcomic 2.7.16 占位包 | `curl_cffi_session`（实际由 requests 执行） |
+| Android + jmcomic 2.7.17 占位包 | `curl_cffi_session`（实际由 requests 执行） |
 | 旧版 jmcomic + Android 占位包 | `requests-session-jmfix` |
 
 ### 3. 图片是 WebP，而 Chaquopy 的 Pillow 没有 WebP 解码器
@@ -293,6 +293,17 @@ except ImportError:
   只保留 `[JM车号]标题.pdf/.zip/.png`；
 * `pdf+zip` 会等两种格式都导出完再删，不会出现 ZIP 缺图。
 
+### 下载反馈、暂停与本地复用
+
+* 下载反馈显示在固定底部导航：进度沿导航胶囊推进，并以柔和呼吸光提示运行状态；
+* 下载期间可在搜索/下载入口暂停，向上弹出的红色取消按钮可结束当前任务；
+* 暂停后可继续原任务；取消只清理本次新增的图片、导出文件和元数据，
+  保留下载前已经存在的文件；
+* 在线阅读已缓存的图片会优先复用本地图片，再继续生成 PDF、ZIP、封面和元数据，
+  不会因为点击下载而从头重下；
+* 「下载设置」可分别控制封面文件、`ComicInfo.xml` 与 `metadata.opf`；
+  「长按详情封面下载封面」默认开启，关闭后移除详情封面的长按目标。
+
 ### 我的书架
 
 * 下载成功后自动记录到 `jmcomic_library.json`（与配置同目录）；
@@ -300,8 +311,11 @@ except ImportError:
   同一车号的 PDF 与 `.online` 缓存自动合并，无车号但标题与 PDF 相同的图片目录也
   会合并到同一本；
 * 书架页可查看已下载本子、封面、格式、页数、占用空间；
-* **观看**：图片文件夹在 App 内直接阅读（Kotlin `shouldInterceptRequest`
-  从下载目录读文件，不经过网络）；PDF/ZIP 交给系统应用打开；
+* 普通模式不再显示右侧大小不一的“观看 / 打开 / 导出文件 / 删除”按钮；
+  点击整张本子卡片直接打开，长按约半秒弹出底部操作面板，再选择导出或删除；
+* 图片文件夹、ZIP 与 PDF 都在 App 内阅读。PDF 由 Kotlin `PdfRenderer`
+  渲染到 `.pdfcache`，渲染过程可取消；取消后停止后续页、清理临时目录，
+  并忽略迟到的“已打开”结果；
 * **删除**：二次确认后删除该本子的所有文件/文件夹，并同步书架。
   所有删除都限制在下载目录内部（canonical path 校验）。
 
@@ -333,8 +347,8 @@ Chaquopy 首次运行要解压 Python 运行时和依赖，通常 2-5 秒。
 - 账号登录表单只在个人页出现，设置页保留入口说明；登录、刷新会话、退出登录继续复用
   `authStatus` / `authLogin` / `authRefresh` / `authLogout`。
 - 个人页使用服务端协议展示资料、每日签到、云收藏（含收藏夹管理）、云端观看历史、
-  系列追更和收藏标签。详情页以在线阅读为唯一宽主按钮，云点赞、本地收藏和评论
-  收敛为三个圆形图标按钮；云收藏、追更、感兴趣和下载放进“更多操作”底部面板。
+  系列追更和收藏标签。详情页以在线阅读为唯一宽主按钮，云点赞、本地收藏、下载和
+  评论收敛为四个圆形图标按钮；云收藏、追更、感兴趣和整本下载放进“更多操作”底部面板。
   云点赞按服务端 `detail.liked` 初始化并支持点赞/取消点赞；评论按需在底部面板
   打开，标题在左、刷新圆钮在关闭 X 左侧同一行；上方评论列表独立滚动，下方固定
   紧凑输入栏。评论卡不再有文字“回复”按钮：点击他人评论整卡或聚焦后按
@@ -342,11 +356,11 @@ Chaquopy 首次运行要解压 Python 运行时和依赖，通常 2-5 秒。
   未登录点击他人评论会进入个人页登录。自己的评论右下角是纯图标垃圾桶（40px
   视觉、44px 命中区），确认“是否删除这条评论？”后才请求；失败保留草稿、剧透、
   回复目标并给出友好提示；返回键先关面板再离开详情。
-- 详情页点赞爱心与本地收藏采用果冻（Jelly Like）反馈：按下圆钮横向压扁
-  `scale(1.14,.82)`、松手按 `--lj-spring` 回弹抖动；成功后爱心变实心红色
-  `--danger`、收藏书签变实心黄色 `--gold`，图标放大回弹，外圈细环扩散、八颗
-  小粒子飞散淡出。效果由 `is-like-success` / `is-favorite-success` 触发的纯 CSS
-  动画完成，减少动效时仅切换颜色和填充。
+- 详情页点赞爱心与本地收藏采用果冻（Jelly Like）反馈：按下时圆钮横向压扁，
+  松手按弹簧曲线回弹并轻微抖动；成功后爱心变为实心红色、收藏书签变为实心黄色，
+  图标放大回弹，外圈扩散细环与八颗粒子后淡出。减少动态效果时只切换颜色与填充。
+- 七处内部页返回入口统一为极简左箭头：常态无底色、无边框、无阴影或文字标注，
+  仍保留 44px 触控区与可访问名称；按下时只出现轻水渍与配色反馈。
 - 首页五个快捷入口（本子之神、下载、书架、排行、全部）为紧凑居中的纯图标玻璃
   圆钮，底部留白 24px（约 24–28px 内容间隔）；页头只留标题与右上角刷新圆钮，
   刷新与 header 右边保持约 16px 内缩，随首页滚动上移并在顶部安全区吸附，横向
@@ -423,11 +437,14 @@ Android.call('{"action":"search","query":"+MANA","type":"site","page":1}')
 | `detail` | `id` | 查详情 |
 | `download` | `ids` | 批量下载 |
 | `downloadPhoto` | `id`/`photoId`/`title`/`albumTitle` | 单章下载，完成项合并进同本子书架条目 |
-| `cancel` | — | 取消下载 |
+| `downloadCover` | `id`/`title` | 把详情页封面另存到下载目录，不写入书架 |
+| `pause` | — | 暂停当前下载；保留已产生进度，可继续或取消 |
+| `resume` | — | 继续暂停中的下载 |
+| `cancel` | — | 取消下载，只清理当前未完成项本次新增的文件 |
 | `openDir` | — | 仅把下载目录写进日志 |
 | `library` | — | 书架列表 |
 | `libraryMigrate` | — | 递归扫描当前下载目录与 `.online` 缓存，重建/补全书架索引 |
-| `libraryView` | `id` | 观看（图片→App 内阅读器；其它→系统应用） |
+| `libraryView` | `id`/`seq` | 打开本子（图片/ZIP/PDF 使用 App 内阅读器；`seq` 用于忽略取消后的迟到事件） |
 | `libraryOpen` | `id` | 用系统应用打开导出文件（PDF/ZIP） |
 | `libraryDelete` | `id` | 删除本子及其文件 |
 | `history` | `limit` | 读取观看记录与合并后的阅读进度 |
@@ -442,36 +459,22 @@ Android.call('{"action":"search","query":"+MANA","type":"site","page":1}')
 
 ---
 
-## 验证脚本（不需要真机）
+## 本地验证
 
-`tools/` 下这几个脚本用「模拟 Android 条件」在 PC 上跑通关键路径，
-改动后建议都跑一遍：
+Python 回归覆盖桥接协议、下载暂停/取消、封面保存、书架打开、推荐偏好、
+账号与安全边界；Edge 冒烟脚本验证页面布局和真实交互：
 
-| 脚本 | 验证内容 |
-|---|---|
-| `verify_apk_layout.py` | 按 APK 的**扁平模块布局**验证 `android_bridge` 能初始化 |
-| `verify_android_image_codec.py` | 屏蔽 PIL 的 WebP 后，平台解码兜底能否让 jmcomic 解密出图 |
-| `verify_android_download.py` | **整本下载**端到端（50 张图全部有效、0 损坏） |
-| `verify_android_pdf.py` | 占位 curl_cffi + 无 pikepdf 下能否产出 PDF |
-| `verify_progress_downloader.py` | 图片级进度回调（计数 / 节流 / 收尾补 100%） |
-| `make_android_wheels.py` | 生成两个本地 wheel（改依赖后需重跑） |
-
-```bat
-python tools\make_android_wheels.py
-python tools\verify_apk_layout.py
-python tools\verify_android_image_codec.py
-python tools\verify_android_download.py
-python tools\verify_android_pdf.py
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = "1"
+python -m unittest discover -s tests -p "test_*.py" -v
+node --check android/app/src/main/assets/app.js
+Get-ChildItem tests -Filter "*.mjs" | ForEach-Object { node --check $_.FullName }
 ```
 
----
-
-## 后续可做的增强
-
-1. **SAF 选目录**：`ACTION_OPEN_DOCUMENT_TREE` + `DocumentFile`，让用户自选下载位置。
-2. **封面预览**：`client.download_album_cover()` + 本地图片展示。
-3. **登录 / 收藏夹**：jmcomic 支持 `client.login()`，可加账号面板。
-4. **release 签名 + 混淆**：发布上架前必做。
+修改界面或交互后，可在安装了 Microsoft Edge 的 Windows 开发机运行
+`tests/edge_*_smoke.mjs`。修改 Android Python 依赖后，先运行
+`tools/make_android_wheels.py` 或 `tools/update_android_dependency_locks.py`
+更新对应产物与锁定文件。
 
 ---
 
@@ -479,20 +482,18 @@ python tools\verify_android_pdf.py
 
 ### `buildPython` 找不到 Python
 
-Chaquopy 需要构建机上的 Python 3.11（用于编译 `.pyc`）。在 `app/build.gradle` 显式指定：
+Chaquopy 需要构建机上的 Python 3.11（用于编译 `.pyc`）。`build_apk.ps1`
+会优先使用 `android/.toolchain/python311`；直接调用 Gradle 时可通过项目属性
+显式指定：
 
-```groovy
-chaquopy {
-    defaultConfig {
-        buildPython("C:/Users/你的用户名/AppData/Local/Programs/Python/Python311/python.exe")
-    }
-}
+```powershell
+gradle -p android assembleRelease -Pchaquopy.buildPython="D:\tools\python311\python.exe"
 ```
 
 ### 下载 Maven 依赖失败
 
-`settings.gradle` 已内置阿里云镜像（在 `google()` / `mavenCentral()` 之前）。
-如仍失败，挂代理。
+`settings.gradle` 默认只使用 Google、Maven Central 与 Gradle Plugin Portal。
+受限网络可通过 Gradle init script 配置受信任镜像后重新执行构建。
 
 ### cmdline-tools 下载链接 404
 

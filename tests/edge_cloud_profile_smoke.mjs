@@ -108,6 +108,9 @@ const mockBridge = `
     window.__commentsFailOnce = false;
     window.__commentsFailMessage = '';
     window.__xss = 0;
+    window.__haptics = 0;
+    window.__downloadCoverDelay = 0;
+    window.__savedConfig = null;
     window.__screenshotMode = ${screenshotMode};
     const xssSuffix = (n) => window.__screenshotMode
         ? '' : (' <img src=x onerror=window.__xss=' + n + '>');
@@ -121,6 +124,8 @@ const mockBridge = `
         backfilled: '',
         localFavorite: false,
         interest: '',
+        lastInterest: null,
+        avoidTags: ['校园', '猎奇'],
         liked: false,
         folders: [
             { id: '0', name: '全部收藏' },
@@ -405,6 +410,11 @@ const mockBridge = `
                 emit({ kind: 'authStatus', auth: status() });
                 return;
             }
+            if (req.action === 'setConfig') {
+                window.__savedConfig = req.config || {};
+                emit({ kind: 'config', config: window.__savedConfig });
+                return;
+            }
             if (req.action === 'authLogout') {
                 window.__mock.auth = null;
                 emit({ kind: 'authStatus', auth: status() });
@@ -457,9 +467,38 @@ const mockBridge = `
             }
             if (req.action === 'interest') {
                 window.__mock.interest = req.state || '';
+                window.__mock.lastInterest = req;
                 emit({
                     kind: 'interestChanged', id: req.id,
                     state: window.__mock.interest
+                });
+                return;
+            }
+            if (req.action === 'interestPreferences') {
+                emit({
+                    kind: 'interestPreferences',
+                    operation: req.operation || 'load',
+                    tags: window.__mock.avoidTags.map((tag) => ({
+                        tag: tag, count: 1
+                    }))
+                });
+                return;
+            }
+            if (req.action === 'interestAvoidRemove') {
+                window.__mock.avoidTags = window.__mock.avoidTags.filter(
+                    (tag) => tag !== req.tag);
+                emit({
+                    kind: 'interestPreferences', operation: 'remove',
+                    tags: window.__mock.avoidTags.map((tag) => ({
+                        tag: tag, count: 1
+                    }))
+                });
+                return;
+            }
+            if (req.action === 'interestAvoidClear') {
+                window.__mock.avoidTags = [];
+                emit({
+                    kind: 'interestPreferences', operation: 'clear', tags: []
                 });
                 return;
             }
@@ -480,6 +519,32 @@ const mockBridge = `
                 });
                 return;
             }
+            if (req.action === 'pause') {
+                emit({ kind: 'downloadPaused' });
+                return;
+            }
+            if (req.action === 'resume') {
+                emit({ kind: 'downloadResumed' });
+                return;
+            }
+            if (req.action === 'cancel') {
+                emit({ kind: 'downloadCancelling' });
+                return;
+            }
+            if (req.action === 'downloadCover') {
+                const done = () => emit({
+                    kind: 'coverDownloaded',
+                    id: String(req.id || ''),
+                    path: '[JM' + req.id + '] 封面.jpg',
+                    name: '[JM' + req.id + '] 封面.jpg'
+                });
+                if (window.__downloadCoverDelay > 0) {
+                    setTimeout(done, window.__downloadCoverDelay);
+                } else {
+                    done();
+                }
+                return;
+            }
             if (req.action.startsWith('cloud')) {
                 if (window.__holdActions[req.action]) {
                     window.__held.push(req);
@@ -489,8 +554,9 @@ const mockBridge = `
                 return;
             }
         },
-        appVersion() { return '3.4.1'; },
+        appVersion() { return '4.1.0'; },
         isReady() { return true; },
+        haptic() { window.__haptics += 1; },
         isAppLockEnabled() { return false; }
     };
 })();
@@ -535,7 +601,8 @@ try {
             downloadDir: '/mock', config: {
                 bottom_tabs: ['home', 'download', 'library', 'settings'],
                 quick_icons: ['download', 'library', 'ranking', 'all'],
-                reader_mode: 'both', long_scroll: true
+                reader_mode: 'both', long_scroll: true,
+                detail_cover_long_press: true
             }
         }));
     `);
@@ -557,7 +624,8 @@ try {
             config: {
                 bottom_tabs: ['home', 'download', 'library', 'profile'],
                 quick_icons: ['download', 'library', 'ranking', 'all'],
-                reader_mode: 'both', long_scroll: true
+                reader_mode: 'both', long_scroll: true,
+                detail_cover_long_press: true
             }
         }));
     `);
@@ -570,6 +638,67 @@ try {
         await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
         await sleep(60);
     };
+
+    const backButtonState = await cdp.evaluate(`({
+        symbolViewBox: document.querySelector('#icon-return')
+            .getAttribute('viewBox'),
+        arrowPath: document.querySelector('#icon-return .return-arrow')
+            .getAttribute('d'),
+        arrowStroke: document.querySelector('#icon-return .return-arrow')
+            .getAttribute('stroke'),
+        buttons: Array.from(document.querySelectorAll('.nav-back-btn'))
+            .map((button) => {
+                const svg = button.querySelector('svg');
+                const use = svg && svg.querySelector('use');
+                const buttonStyle = getComputedStyle(button);
+                const svgStyle = svg ? getComputedStyle(svg) : null;
+                return {
+                    id: button.id,
+                    text: button.textContent.trim(),
+                    title: button.getAttribute('title') || '',
+                    aria: button.getAttribute('aria-label') || '',
+                    href: use ? use.getAttribute('href') : '',
+                    width: parseFloat(buttonStyle.width),
+                    height: parseFloat(buttonStyle.height),
+                    iconWidth: svgStyle ? parseFloat(svgStyle.width) : 0,
+                    iconHeight: svgStyle ? parseFloat(svgStyle.height) : 0,
+                    background: buttonStyle.backgroundColor,
+                    backgroundImage: buttonStyle.backgroundImage,
+                    border: buttonStyle.borderTopColor,
+                    shadow: buttonStyle.boxShadow,
+                    backdrop: buttonStyle.backdropFilter,
+                    color: buttonStyle.color,
+                    beforeContent: getComputedStyle(button, '::before').content,
+                    afterContent: getComputedStyle(button, '::after').content
+                };
+            })
+    })`);
+    assert.equal(backButtonState.symbolViewBox, '0 0 24 24');
+    assert.equal(backButtonState.arrowPath, 'M20 12H4M10 6 4 12l6 6');
+    assert.equal(backButtonState.arrowStroke, 'currentColor');
+    assert.deepEqual(backButtonState.buttons.map((button) => button.id), [
+        'btn-detail-back', 'btn-fav-back', 'btn-history-back',
+        'btn-oracle-back', 'btn-settings-back', 'btn-log-back',
+        'btn-home-interest-dislike-back'
+    ]);
+    for (const button of backButtonState.buttons) {
+        assert.equal(button.text, '', JSON.stringify(button));
+        assert.equal(button.title, '', JSON.stringify(button));
+        assert(button.aria.includes('返回'), JSON.stringify(button));
+        assert.equal(button.href, '#icon-return', JSON.stringify(button));
+        assert.equal(button.width, 44, JSON.stringify(button));
+        assert.equal(button.height, 44, JSON.stringify(button));
+        assert.equal(button.iconWidth, 30, JSON.stringify(button));
+        assert.equal(button.iconHeight, 30, JSON.stringify(button));
+        assert.equal(button.background, 'rgba(0, 0, 0, 0)', JSON.stringify(button));
+        assert.equal(button.backgroundImage, 'none', JSON.stringify(button));
+        assert.equal(button.border, 'rgba(0, 0, 0, 0)', JSON.stringify(button));
+        assert.equal(button.shadow, 'none', JSON.stringify(button));
+        assert.equal(button.backdrop, 'none', JSON.stringify(button));
+        assert.equal(button.color, 'rgb(242, 234, 219)', JSON.stringify(button));
+        assert.equal(button.beforeContent, 'none', JSON.stringify(button));
+        assert.equal(button.afterContent, 'none', JSON.stringify(button));
+    }
 
     await click('#tabbar .pt-tab[data-key="profile"]');
     await waitFor(
@@ -672,6 +801,99 @@ try {
     assert.equal(
         await cdp.evaluate("!document.getElementById('page-settings').classList.contains('hidden')"),
         true);
+    if (screenshotMode) {
+        await cdp.evaluate(`
+            document.getElementById('page-settings')
+                .querySelector('.page-scroll').scrollTop = 0;
+        `);
+        await sleep(100);
+        await captureScreenshot('android-settings-back-icon.png');
+    }
+    const coverSettingInitial = await cdp.evaluate(`(() => {
+        const checkbox = document.getElementById(
+            'cfg-detail-cover-long-press');
+        const wrap = document.getElementById('detail-cover-wrap');
+        return {
+            checked: checkbox.checked,
+            ariaDisabled: wrap.getAttribute('aria-disabled'),
+            tabIndex: wrap.tabIndex
+        };
+    })()`);
+    assert.equal(coverSettingInitial.checked, true,
+        JSON.stringify(coverSettingInitial));
+    assert.equal(coverSettingInitial.ariaDisabled, 'false',
+        JSON.stringify(coverSettingInitial));
+    assert.equal(coverSettingInitial.tabIndex, 0,
+        JSON.stringify(coverSettingInitial));
+    await cdp.evaluate(`(() => {
+        document.getElementById('cfg-detail-cover-long-press').checked = false;
+        document.getElementById('btn-save-cfg').click();
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(`
+            window.__savedConfig &&
+            window.__savedConfig.detail_cover_long_press === false &&
+            document.getElementById('detail-cover-wrap')
+                .getAttribute('aria-disabled') === 'true' &&
+            document.getElementById('detail-cover-wrap').tabIndex === -1
+        `),
+        'cover long press setting disabled');
+    await cdp.evaluate(`(() => {
+        document.getElementById('cfg-detail-cover-long-press').checked = true;
+        document.getElementById('btn-save-cfg').click();
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(`
+            window.__savedConfig.detail_cover_long_press === true &&
+            document.getElementById('detail-cover-wrap')
+                .getAttribute('aria-disabled') === 'false' &&
+            document.getElementById('detail-cover-wrap').tabIndex === 0
+        `),
+        'cover long press setting enabled');
+    if (screenshotMode) {
+        await cdp.evaluate(`
+            document.getElementById('cfg-detail-cover-long-press')
+                .closest('.field').scrollIntoView({ block: 'center' });
+        `);
+        await sleep(160);
+        await captureScreenshot('android-settings-cover-long-press.png');
+    }
+    await waitFor(
+        () => cdp.evaluate(
+            "document.querySelectorAll('#avoid-tag-list .preference-tag').length === 2"),
+        'avoid tag preference list');
+    const preferenceInit = await cdp.evaluate(`({
+        tags: Array.from(document.querySelectorAll(
+            '#avoid-tag-list .preference-tag')).map((x) => x.dataset.avoidTag),
+        clearVisible: document.getElementById('btn-clear-avoid-tags')
+            .classList.contains('hidden') === false
+    })`);
+    assert.deepEqual(preferenceInit.tags, ['校园', '猎奇']);
+    assert.equal(preferenceInit.clearVisible, true);
+    if (screenshotMode) {
+        await cdp.evaluate(
+            "document.querySelector('.preference-manager')" +
+            ".scrollIntoView({block: 'center'})");
+        await sleep(160);
+        await captureScreenshot('android-settings-preferences.png');
+    }
+    await click('#avoid-tag-list .preference-tag');
+    await waitFor(
+        () => cdp.evaluate(
+            "document.querySelectorAll('#avoid-tag-list .preference-tag').length === 1 && " +
+            "!document.getElementById('avoid-tag-list').textContent.includes('校园')"),
+        'avoid tag removed');
+    await click('#btn-clear-avoid-tags');
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('modal').classList.contains('hidden')"),
+        'avoid tags clear confirm');
+    await click('#modal-ok');
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('avoid-tag-list').textContent.includes('暂无已屏蔽标签') && " +
+            "document.getElementById('btn-clear-avoid-tags').classList.contains('hidden')"),
+        'avoid tags cleared');
     await click('#btn-settings-back');
     assert.equal(
         await cdp.evaluate("!document.getElementById('page-profile').classList.contains('hidden')"),
@@ -1084,6 +1306,15 @@ try {
         const page = document.getElementById('page-detail');
         const circles = Array.from(page.querySelectorAll('.detail-circle-btn'));
         const read = document.getElementById('btn-detail-online').getBoundingClientRect();
+        const back = document.getElementById('btn-detail-back');
+        const backSvg = back.querySelector('svg');
+        const backSvgRect = backSvg.getBoundingClientRect();
+        const backRect = back.getBoundingClientRect();
+        const quickDownload = document.getElementById(
+            'btn-detail-quick-download');
+        const favorite = document.getElementById('btn-detail-favorite');
+        const quickDownloadStyle = getComputedStyle(quickDownload);
+        const favoriteStyle = getComputedStyle(favorite);
         return {
             xss: window.__xss,
             injected: page.querySelectorAll('img[src="x"]').length,
@@ -1097,6 +1328,26 @@ try {
                 radius: getComputedStyle(b).borderRadius,
                 text: b.textContent.trim()
             })),
+            quickGaps: circles.slice(1).map((button, index) =>
+                button.getBoundingClientRect().left -
+                circles[index].getBoundingClientRect().right),
+            backIconOnly: back.textContent.trim() === '' &&
+                !!back.querySelector('svg'),
+            backGeometry: {
+                rectCenterX: backSvgRect.left + backSvgRect.width / 2 -
+                    (backRect.left + backRect.width / 2),
+                rectCenterY: backSvgRect.top + backSvgRect.height / 2 -
+                    (backRect.top + backRect.height / 2),
+                width: backSvgRect.width,
+                height: backSvgRect.height
+            },
+            topDownloadAbsent:
+                !document.getElementById('btn-detail-download-status'),
+            quickDownloadEnabled:
+                !quickDownload.disabled,
+            quickDownloadSameMaterial: [
+                'color', 'backgroundColor', 'borderColor', 'backgroundImage'
+            ].every((key) => quickDownloadStyle[key] === favoriteStyle[key]),
             readWide: read.width > 220 &&
                 document.querySelectorAll('#page-detail .detail-read-btn').length === 1,
             legacyBlocks: page.querySelectorAll(
@@ -1111,29 +1362,188 @@ try {
     assert.equal(detailInit.injected, 0);
     assert(detailInit.trackingStatusCalls >= 1);
     assert.equal(detailInit.commentCalls, 0);
-    assert.equal(detailInit.circleCount, 3);
+    assert.equal(detailInit.circleCount, 4);
     for (const circle of detailInit.circleShapes) {
         assert(circle.w >= 48 && Math.abs(circle.w - circle.h) <= 0.1,
             JSON.stringify(circle));
         assert.equal(circle.radius, '50%');
         assert.equal(circle.text, '');
     }
+    assert(detailInit.quickGaps.every((gap) => gap >= 8),
+        JSON.stringify(detailInit));
+    assert.equal(detailInit.backIconOnly, true, JSON.stringify(detailInit));
+    assert(Math.abs(detailInit.backGeometry.width - 30) < 0.1,
+        JSON.stringify(detailInit.backGeometry));
+    assert(Math.abs(detailInit.backGeometry.height - 30) < 0.1,
+        JSON.stringify(detailInit.backGeometry));
+    assert(Math.abs(detailInit.backGeometry.rectCenterX) < 0.2,
+        JSON.stringify(detailInit.backGeometry));
+    assert(Math.abs(detailInit.backGeometry.rectCenterY) < 0.2,
+        JSON.stringify(detailInit.backGeometry));
+    assert.equal(detailInit.topDownloadAbsent, true, JSON.stringify(detailInit));
+    assert.equal(detailInit.quickDownloadEnabled, true,
+        JSON.stringify(detailInit));
+    assert.equal(detailInit.quickDownloadSameMaterial, true,
+        JSON.stringify(detailInit));
     assert(detailInit.readWide);
     assert.equal(detailInit.legacyBlocks, 0);
     assert.equal(detailInit.sheetHidden, true);
     assert.equal(detailInit.moreEnabled, true);
     assert.equal(detailInit.likeLabel, '点赞');
     assert.equal(detailInit.likePressed, 'false');
+    await cdp.evaluate(`
+        var cover = document.getElementById('detail-cover');
+        cover.src = ${JSON.stringify(mockCoverUri)};
+        cover.classList.add('loaded');
+    `);
     if (screenshotMode) {
-        await cdp.evaluate(`
-            var cover = document.getElementById('detail-cover');
-            cover.src = ${JSON.stringify(mockCoverUri)};
-            cover.classList.add('loaded');
-        `);
         await sleep(120);
     }
     await hideToastForScreenshot();
     await captureScreenshot('android-detail-cloud.png');
+
+    // 详情封面：短按不触发；长按约半秒单独保存，带震动反馈与状态提示。
+    const coverPoint = await cdp.evaluate(`(() => {
+        const rect = document.getElementById('detail-cover-wrap')
+            .getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    const beforeCoverDownload = await cdp.evaluate(`({
+        calls: window.__cloudCalls.filter((x) => x.action === 'downloadCover').length,
+        haptics: window.__haptics
+    })`);
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: coverPoint.x, y: coverPoint.y }],
+    });
+    await sleep(160);
+    assert.equal(
+        await cdp.evaluate(
+            "document.getElementById('detail-cover-wrap')" +
+            ".classList.contains('is-long-pressing')"),
+        true,
+        'cover press feedback');
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd', touchPoints: [],
+    });
+    await sleep(520);
+    const afterCoverTap = await cdp.evaluate(`({
+        calls: window.__cloudCalls.filter((x) => x.action === 'downloadCover').length,
+        haptics: window.__haptics
+    })`);
+    assert.equal(afterCoverTap.calls, beforeCoverDownload.calls,
+        JSON.stringify(afterCoverTap));
+    assert.equal(afterCoverTap.haptics, beforeCoverDownload.haptics,
+        JSON.stringify(afterCoverTap));
+
+    await cdp.evaluate('window.__downloadCoverDelay = 240;');
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: coverPoint.x, y: coverPoint.y }],
+    });
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__cloudCalls.filter((x) => x.action === 'downloadCover').length > " +
+            beforeCoverDownload.calls),
+        'cover long press request',
+        2000);
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd', touchPoints: [],
+    });
+    const coverSaving = await cdp.evaluate(`(() => {
+        const wrap = document.getElementById('detail-cover-wrap');
+        const call = window.__cloudCalls.filter((x) =>
+            x.action === 'downloadCover').pop();
+        return {
+            downloading: wrap.classList.contains('is-cover-downloading'),
+            haptics: window.__haptics,
+            id: call && call.id,
+            title: call && call.title,
+            overlay: getComputedStyle(wrap, '::after').content
+        };
+    })()`);
+    assert.equal(coverSaving.downloading, true, JSON.stringify(coverSaving));
+    assert.equal(coverSaving.haptics, beforeCoverDownload.haptics + 1,
+        JSON.stringify(coverSaving));
+    assert.equal(coverSaving.id, 'f1', JSON.stringify(coverSaving));
+    assert(coverSaving.title.startsWith('待测本子'),
+        JSON.stringify(coverSaving));
+    assert(coverSaving.overlay.includes('正在保存封面'),
+        JSON.stringify(coverSaving));
+    if (screenshotMode) {
+        await captureScreenshot('android-detail-cover-downloading.png');
+    }
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('detail-cover-wrap')" +
+            ".classList.contains('is-cover-saved')"),
+        'cover saved feedback');
+    const coverSaved = await cdp.evaluate(`(() => {
+        const wrap = document.getElementById('detail-cover-wrap');
+        return {
+            downloading: wrap.classList.contains('is-cover-downloading'),
+            overlay: getComputedStyle(wrap, '::after').content
+        };
+    })()`);
+    assert.equal(coverSaved.downloading, false, JSON.stringify(coverSaved));
+    assert(coverSaved.overlay.includes('已保存'), JSON.stringify(coverSaved));
+    if (screenshotMode) {
+        await captureScreenshot('android-detail-cover-saved.png');
+    }
+    await cdp.evaluate('window.__downloadCoverDelay = 0;');
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('detail-cover-wrap')" +
+            ".classList.contains('is-cover-saved')"),
+        'cover saved feedback settles');
+
+    const beforeDisabledCoverPress = await cdp.evaluate(`({
+        calls: window.__cloudCalls.filter((x) => x.action === 'downloadCover').length,
+        haptics: window.__haptics
+    })`);
+    await cdp.evaluate(`
+        window.jmOnEvent(JSON.stringify({
+            kind: 'config',
+            config: { detail_cover_long_press: false }
+        }));
+    `);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('detail-cover-wrap')" +
+            ".getAttribute('aria-disabled') === 'true'"),
+        'cover long press disabled in detail');
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: coverPoint.x, y: coverPoint.y }],
+    });
+    await sleep(620);
+    await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd', touchPoints: [],
+    });
+    await sleep(120);
+    const disabledCoverPress = await cdp.evaluate(`({
+        calls: window.__cloudCalls.filter((x) => x.action === 'downloadCover').length,
+        haptics: window.__haptics,
+        pressing: document.getElementById('detail-cover-wrap')
+            .classList.contains('is-long-pressing')
+    })`);
+    assert.equal(disabledCoverPress.calls, beforeDisabledCoverPress.calls,
+        JSON.stringify(disabledCoverPress));
+    assert.equal(disabledCoverPress.haptics, beforeDisabledCoverPress.haptics,
+        JSON.stringify(disabledCoverPress));
+    assert.equal(disabledCoverPress.pressing, false,
+        JSON.stringify(disabledCoverPress));
+    await cdp.evaluate(`
+        window.jmOnEvent(JSON.stringify({
+            kind: 'config',
+            config: { detail_cover_long_press: true }
+        }));
+    `);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('detail-cover-wrap')" +
+            ".getAttribute('aria-disabled') === 'false'"),
+        'cover long press re-enabled in detail');
 
     // 更多操作：页头入口、焦点与操作网格。
     await click('#btn-detail-more');
@@ -1164,7 +1574,7 @@ try {
         moreInit.actions.map((action) => action.id),
         ['btn-detail-cloud-favorite', 'btn-detail-tracking',
          'btn-detail-like', 'btn-detail-dislike', 'btn-detail-download']);
-    assert.equal(moreInit.circles, 3);
+    assert.equal(moreInit.circles, 4);
 
     await cdp.evaluate(`
         window.__holdActions.cloudFavoriteAdd = true;
@@ -1239,9 +1649,35 @@ try {
     `);
     await waitFor(
         () => cdp.evaluate(
+            "document.getElementById('home-interest-sheet').classList.contains('is-open') && " +
+            "document.getElementById('home-interest-sheet-title').textContent === '为什么不感兴趣？' && " +
+            "window.__mock.interest === 'like'"),
+        'detail dislike feedback before submit');
+    const detailFeedback = await cdp.evaluate(`({
+        moreOpen: document.getElementById('detail-more-sheet').classList.contains('is-open'),
+        tags: Array.from(document.querySelectorAll(
+            '#home-interest-tags .home-interest-pick')).map((x) => x.textContent),
+        reasons: document.querySelectorAll(
+            '#home-interest-reasons .home-interest-pick').length,
+        submitted: window.__mock.lastInterest
+    })`);
+    assert.equal(detailFeedback.moreOpen, true, JSON.stringify(detailFeedback));
+    assert(detailFeedback.tags.includes('测试'), JSON.stringify(detailFeedback));
+    assert.equal(detailFeedback.reasons, 6, JSON.stringify(detailFeedback));
+    assert.equal(detailFeedback.submitted.state, 'like');
+    await cdp.evaluate(`(() => {
+        document.querySelector('#home-interest-reasons .home-interest-pick').click();
+        document.querySelector('#home-interest-tags .home-interest-pick').click();
+        document.getElementById('btn-home-interest-dislike-confirm').click();
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(
             "document.getElementById('detail-interest-dislike-label').textContent === '已标记' && " +
             "document.getElementById('btn-detail-dislike').getAttribute('aria-pressed') === 'true' && " +
-            "window.__mock.interest === 'dislike'"),
+            "window.__mock.interest === 'dislike' && " +
+            "document.getElementById('home-interest-sheet').classList.contains('hidden') && " +
+            "window.__mock.lastInterest.reasons.includes('画风不喜欢') && " +
+            "window.__mock.lastInterest.avoidTags.includes('测试')"),
         'detail interest dislike');
     await hideToastForScreenshot();
     await captureScreenshot('android-detail-more.png');
@@ -2533,7 +2969,330 @@ try {
             "document.getElementById('btn-detail-comments-refresh').getAttribute('aria-label') === '刷新评论'"),
         'comment action fixtures restored');
 
-    // 更多面板里的下载仍然切换到下载页并走现有 action。
+    // 详情主操作下载：球飞向底部导航，导航整体显示彩虹进度。
+    await cdp.evaluate(`(() => {
+        if (document.getElementById('detail-comment-sheet')
+                .classList.contains('is-open')) {
+            document.getElementById('btn-detail-comment-close').click();
+        }
+        if (document.getElementById('detail-more-sheet')
+                .classList.contains('is-open')) {
+            document.getElementById('btn-detail-more-close').click();
+        }
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('detail-comment-sheet').classList.contains('hidden') && " +
+            "document.getElementById('detail-more-sheet').classList.contains('hidden')"),
+        'detail panels closed before download motion');
+    if (screenshotMode) await hideToastForScreenshot();
+    const beforeQuickDownload = await cdp.evaluate(
+        "window.__cloudCalls.filter((x) => x.action === 'download').length");
+    await cdp.evaluate(
+        "document.getElementById('btn-detail-quick-download').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__cloudCalls.some((x) => x.action === 'download') && " +
+            "document.getElementById('tabbar').classList.contains('is-downloading') && " +
+            "parseFloat(getComputedStyle(document.querySelector(" +
+            "'#tabbar .pt-download-progress')).opacity) > 0.5"),
+        'quick detail download start');
+    const quickStart = await cdp.evaluate(`({
+        calls: window.__cloudCalls.filter((x) => x.action === 'download').length,
+        detailVisible: !document.getElementById('page-detail').classList.contains('hidden'),
+        flightBalls: document.querySelectorAll('.download-flight-ball').length,
+        navGlass: getComputedStyle(
+            document.querySelector('#tabbar .pt-bar')).backdropFilter,
+        navProgressOpacity: parseFloat(getComputedStyle(
+            document.querySelector('#tabbar .pt-download-progress')).opacity)
+    })`);
+    assert.equal(quickStart.calls, beforeQuickDownload + 1,
+        JSON.stringify(quickStart));
+    assert.equal(quickStart.detailVisible, true, JSON.stringify(quickStart));
+    assert.equal(quickStart.flightBalls, 1, JSON.stringify(quickStart));
+    assert(quickStart.navGlass.includes('blur'), JSON.stringify(quickStart));
+    assert(quickStart.navProgressOpacity > 0.5, JSON.stringify(quickStart));
+    if (screenshotMode) {
+        await sleep(180);
+        await captureScreenshot('android-detail-download-flight.png');
+    }
+    await cdp.evaluate(`
+        window.jmOnEvent(JSON.stringify({ kind: 'downloadStarted', total: 1 }));
+        window.jmOnEvent(JSON.stringify({
+            kind: 'imgProgress', albumId: 'f1', done: 5, total: 10,
+            albumIndex: 1, albumTotal: 1
+        }));
+    `);
+    await waitFor(
+        () => cdp.evaluate(
+            "parseFloat(getComputedStyle(document.getElementById('tabbar'))" +
+            ".getPropertyValue('--download-p')) >= 0.49 && " +
+            "parseFloat(getComputedStyle(document.querySelector(" +
+            "'#tabbar .pt-download-progress'), '::before').width) > 80"),
+        'rainbow bottom navigation download progress');
+    const navProgressVisual = await cdp.evaluate(`(() => {
+        const layer = document.querySelector('#tabbar .pt-download-progress');
+        const bar = document.querySelector('#tabbar .pt-bar');
+        const search = document.querySelector('#tabbar .pt-search');
+        const before = getComputedStyle(layer, '::before');
+        const rect = layer.getBoundingClientRect();
+        const barRect = bar.getBoundingClientRect();
+        const searchRect = search.getBoundingClientRect();
+        return {
+            layerOpacity: getComputedStyle(layer).opacity,
+            layerWidth: rect.width,
+            layerZ: getComputedStyle(layer).zIndex,
+            fillWidth: before.width,
+            fillBackground: before.backgroundImage,
+            fillOpacity: before.opacity,
+            layerRight: rect.right,
+            barRight: barRect.right,
+            searchLeft: searchRect.left,
+            afterContent: getComputedStyle(layer, '::after').content,
+            fill: getComputedStyle(document.getElementById('tabbar'))
+                .getPropertyValue('--download-fill').trim()
+        };
+    })()`);
+    assert(parseFloat(navProgressVisual.layerOpacity) > 0.9,
+        JSON.stringify(navProgressVisual));
+    assert(parseFloat(navProgressVisual.fillWidth) > 80,
+        JSON.stringify(navProgressVisual));
+    assert(navProgressVisual.fillBackground.includes('linear-gradient'),
+        JSON.stringify(navProgressVisual));
+    assert(Math.abs(navProgressVisual.layerRight - navProgressVisual.barRight) < 1,
+        JSON.stringify(navProgressVisual));
+    assert(navProgressVisual.layerRight < navProgressVisual.searchLeft,
+        JSON.stringify(navProgressVisual));
+    assert(navProgressVisual.afterContent === 'none' ||
+        navProgressVisual.afterContent === 'normal',
+        JSON.stringify(navProgressVisual));
+    if (screenshotMode) {
+        await sleep(220);
+        await captureScreenshot('android-detail-download-progress.png');
+    }
+
+    // 下载中：搜索位显示下载图标和呼吸灯；只点击搜索位才控制暂停/继续。
+    await sleep(140);
+    const downloadBreath = await cdp.evaluate(`(() => {
+        const bar = document.getElementById('tabbar');
+        const icon = bar.querySelector('.pt-action-download');
+        const search = bar.querySelector('.pt-search');
+        const aura = getComputedStyle(bar, '::after');
+        const halo = getComputedStyle(icon, '::before');
+        const iconStyle = getComputedStyle(icon);
+        const searchStyle = getComputedStyle(search);
+        return {
+            iconAnimation: iconStyle.animationName,
+            iconDuration: iconStyle.animationDuration,
+            iconFilter: iconStyle.filter,
+            iconWillChange: iconStyle.willChange,
+            iconOpacity: parseFloat(iconStyle.opacity),
+            searchAnimation: searchStyle.animationName,
+            auraAnimation: aura.animationName,
+            auraDuration: aura.animationDuration,
+            haloAnimation: halo.animationName,
+            haloDuration: halo.animationDuration,
+            haloWillChange: halo.willChange,
+            haloBorderStyle: halo.borderStyle
+        };
+    })()`);
+    assert(downloadBreath.iconAnimation.includes('jm-nav-download-breathe'),
+        JSON.stringify(downloadBreath));
+    assert(downloadBreath.iconOpacity > 0.9, JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.iconFilter, 'none',
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.iconWillChange, 'auto',
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.searchAnimation, 'none',
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.iconDuration, '2.4s',
+        JSON.stringify(downloadBreath));
+    assert(downloadBreath.auraAnimation.includes('jm-nav-search-breathe'),
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.auraDuration, '2.4s',
+        JSON.stringify(downloadBreath));
+    assert(downloadBreath.haloAnimation.includes('jm-nav-download-halo'),
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.haloDuration, '2.4s',
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.haloWillChange, 'auto',
+        JSON.stringify(downloadBreath));
+    assert.equal(downloadBreath.haloBorderStyle, 'none',
+        JSON.stringify(downloadBreath));
+
+    const beforePause = await cdp.evaluate(
+        "window.__cloudCalls.filter((x) => x.action === 'pause').length");
+    await cdp.evaluate("document.querySelector('#tabbar .pt-search').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__cloudCalls.filter((x) => x.action === 'pause').length > " +
+            beforePause + " && document.getElementById('tabbar')" +
+            ".classList.contains('is-download-paused')"),
+        'search button pauses download');
+    await sleep(480);
+    const pausedVisual = await cdp.evaluate(`(() => {
+        const bar = document.getElementById('tabbar');
+        const pause = bar.querySelector('.pt-action-pause');
+        const cancel = bar.querySelector('.pt-download-cancel');
+        const search = bar.querySelector('.pt-search');
+        const cancelRect = cancel.getBoundingClientRect();
+        const searchRect = search.getBoundingClientRect();
+        return {
+            paused: bar.classList.contains('is-download-paused'),
+            pauseOpacity: parseFloat(getComputedStyle(pause).opacity),
+            cancelOpacity: parseFloat(getComputedStyle(cancel).opacity),
+            cancelWidth: cancelRect.width,
+            cancelHeight: cancelRect.height,
+            cancelColor: getComputedStyle(cancel).color,
+            cancelGap: searchRect.top - cancelRect.bottom
+        };
+    })()`);
+    assert.equal(pausedVisual.paused, true, JSON.stringify(pausedVisual));
+    assert(pausedVisual.pauseOpacity > 0.9, JSON.stringify(pausedVisual));
+    assert(pausedVisual.cancelOpacity > 0.9, JSON.stringify(pausedVisual));
+    assert.equal(pausedVisual.cancelWidth, 50, JSON.stringify(pausedVisual));
+    assert.equal(pausedVisual.cancelHeight, 50, JSON.stringify(pausedVisual));
+    assert.equal(pausedVisual.cancelColor, 'rgb(238, 98, 88)',
+        JSON.stringify(pausedVisual));
+    assert(Math.abs(pausedVisual.cancelGap - 8) < 1.5,
+        JSON.stringify(pausedVisual));
+    if (screenshotMode) {
+        await captureScreenshot('android-detail-download-paused.png');
+    }
+
+    // 其它底栏入口仍可正常切页，不能被下载状态误当成暂停/继续。
+    const beforeTabWhilePaused = await cdp.evaluate(`({
+        pause: window.__cloudCalls.filter((x) => x.action === 'pause').length,
+        resume: window.__cloudCalls.filter((x) => x.action === 'resume').length
+    })`);
+    await click('#tabbar .pt-tab[data-key="feed"]');
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('page-feed').classList.contains('hidden') && " +
+            "!!document.querySelector('#feed-inner .reel-card .btn.primary')"),
+        'other bottom tab remains usable while paused');
+    const tabWhilePaused = await cdp.evaluate(`({
+        paused: document.getElementById('tabbar')
+            .classList.contains('is-download-paused'),
+        pause: window.__cloudCalls.filter((x) => x.action === 'pause').length,
+        resume: window.__cloudCalls.filter((x) => x.action === 'resume').length
+    })`);
+    assert.equal(tabWhilePaused.paused, true, JSON.stringify(tabWhilePaused));
+    assert.equal(tabWhilePaused.pause, beforeTabWhilePaused.pause,
+        JSON.stringify(tabWhilePaused));
+    assert.equal(tabWhilePaused.resume, beforeTabWhilePaused.resume,
+        JSON.stringify(tabWhilePaused));
+
+    const beforeResume = tabWhilePaused.resume;
+    await cdp.evaluate("document.querySelector('#tabbar .pt-search').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__cloudCalls.filter((x) => x.action === 'resume').length > " +
+            beforeResume + " && !document.getElementById('tabbar')" +
+            ".classList.contains('is-download-paused') && " +
+            "getComputedStyle(document.querySelector('#tabbar " +
+            ".pt-action-download')).animationName.includes(" +
+            "'jm-nav-download-breathe')"),
+        'search button resumes download');
+    await click('#feed-inner .reel-card .btn.primary');
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('page-detail').classList.contains('hidden')"),
+        'detail restored during active download');
+
+    // 暂停 -> 上分裂红色取消圆；点击后取消，原搜索位直接恢复而不再报错。
+    await cdp.evaluate("document.querySelector('#tabbar .pt-search').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('tabbar')" +
+            ".classList.contains('is-download-paused')"),
+        'download paused again for cancel');
+    const beforeCancel = await cdp.evaluate(
+        "window.__cloudCalls.filter((x) => x.action === 'cancel').length");
+    await cdp.evaluate(
+        "document.querySelector('#tabbar .pt-download-cancel').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__cloudCalls.filter((x) => x.action === 'cancel').length > " +
+            beforeCancel + " && document.getElementById('tabbar')" +
+            ".classList.contains('is-download-cancelling')"),
+        'red split button cancels download');
+    await sleep(260);
+    const cancellingVisual = await cdp.evaluate(`(() => {
+        const bar = document.getElementById('tabbar');
+        return {
+            cancelling: bar.classList.contains('is-download-cancelling'),
+            cancelOpacity: parseFloat(getComputedStyle(
+                bar.querySelector('.pt-download-cancel')).opacity)
+        };
+    })()`);
+    assert.equal(cancellingVisual.cancelling, true,
+        JSON.stringify(cancellingVisual));
+    assert(cancellingVisual.cancelOpacity < 0.25,
+        JSON.stringify(cancellingVisual));
+    if (screenshotMode) {
+        await captureScreenshot('android-detail-download-cancelling.png');
+    }
+    await cdp.evaluate(
+        "window.jmOnEvent(JSON.stringify({kind:'downloadDone',ok:0,fail:0,cancelled:true}))");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('tabbar')" +
+            ".classList.contains('is-download-finishing') && " +
+            "!document.getElementById('tabbar').hasAttribute('data-download-result') && " +
+            "parseFloat(getComputedStyle(document.querySelector('#tabbar " +
+            ".pt-action-search')).opacity) > 0.9"),
+        'cancelled download returns directly to search');
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('tabbar')" +
+            ".classList.contains('is-download-finishing')"),
+        'cancelled download progress fades out');
+
+    // 重新发起一次下载，继续验收原有完成勾与失败叉。
+    const beforeRestart = await cdp.evaluate(
+        "window.__cloudCalls.filter((x) => x.action === 'download').length");
+    await cdp.evaluate(
+        "document.getElementById('btn-detail-quick-download').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "window.__cloudCalls.filter((x) => x.action === 'download').length > " +
+            beforeRestart + " && document.getElementById('tabbar')" +
+            ".classList.contains('is-downloading')"),
+        'download restarted after cancel');
+    await cdp.evaluate(
+        "window.jmOnEvent(JSON.stringify({kind:'downloadStarted',total:1}))");
+    await cdp.evaluate(
+        "window.jmOnEvent(JSON.stringify({kind:'downloadDone',ok:1,fail:0,cancelled:false}))");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('tabbar').getAttribute('data-download-result') === 'done' && " +
+            "parseFloat(getComputedStyle(document.querySelector(" +
+            "'#tabbar .pt-action-done')).opacity) > 0.9"),
+        'bottom navigation download check');
+    const finishState = await cdp.evaluate(`(() => {
+        const bar = document.getElementById('tabbar');
+        const progress = bar.querySelector('.pt-download-progress');
+        return {
+            finishing: bar.classList.contains('is-download-finishing'),
+            transition: getComputedStyle(progress).transitionDuration,
+            fill: getComputedStyle(bar).getPropertyValue('--download-fill').trim()
+        };
+    })()`);
+    assert.equal(finishState.finishing, true, JSON.stringify(finishState));
+    assert(finishState.transition.includes('1.05s'), JSON.stringify(finishState));
+    assert.equal(finishState.fill, '100.00%');
+    if (screenshotMode) {
+        await captureScreenshot('android-detail-download-check.png');
+    }
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('tabbar').hasAttribute('data-download-result') && " +
+            "parseFloat(getComputedStyle(document.querySelector(" +
+            "'#tabbar .pt-action-search')).opacity) > 0.9"),
+        'download check returns to search');
+
+    // 更多面板也走底部导航动画；失败时搜索钮显示叉并再渐变回来。
     await click('#btn-detail-more');
     await waitFor(
         () => cdp.evaluate(
@@ -2542,9 +3301,31 @@ try {
     await click('#btn-detail-download');
     await waitFor(
         () => cdp.evaluate(
-            "!document.getElementById('page-download').classList.contains('hidden') && " +
-            "window.__cloudCalls.some((x) => x.action === 'download')"),
-        'download action from more panel');
+            "document.getElementById('detail-more-sheet').classList.contains('hidden') && " +
+            "!document.getElementById('page-detail').classList.contains('hidden') && " +
+            "document.getElementById('tabbar').classList.contains('is-downloading')"),
+        'download animation from more panel');
+    await cdp.evaluate(`
+        window.jmOnEvent(JSON.stringify({kind:'downloadStarted',total:1}));
+        window.jmOnEvent(JSON.stringify({
+            kind:'downloadDone',ok:0,fail:1,cancelled:false
+        }));
+    `);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('tabbar').getAttribute('data-download-result') === 'error' && " +
+            "parseFloat(getComputedStyle(document.querySelector(" +
+            "'#tabbar .pt-action-error')).opacity) > 0.9"),
+        'bottom navigation download error cross');
+    if (screenshotMode) {
+        await captureScreenshot('android-detail-download-error.png');
+    }
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('tabbar').hasAttribute('data-download-result') && " +
+            "parseFloat(getComputedStyle(document.querySelector(" +
+            "'#tabbar .pt-action-search')).opacity) > 0.9"),
+        'download error cross returns to search');
 
     // 重新进入详情：心形必须从服务端 liked=true 初始化，不能沿用上次会话。
     await cdp.evaluate("window.__mock.liked = true;");

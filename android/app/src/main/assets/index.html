@@ -12,6 +12,14 @@
 </head>
 <body>
 
+<svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="icon-return" viewBox="0 0 24 24">
+        <path class="return-arrow" d="M20 12H4M10 6 4 12l6 6"
+              fill="none" stroke="currentColor" stroke-width="1.9"
+              stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+</svg>
+
 <main class="screen">
 
     <!-- ================= ⓪ 首页推荐 ================= -->
@@ -394,7 +402,11 @@
     <section id="page-detail" class="page hidden">
         <header class="page-head">
             <div class="head-left">
-                <button id="btn-detail-back" class="btn small ghost" aria-label="返回">← 返回</button>
+                <button id="btn-detail-back"
+                        class="btn small ghost nav-back-btn"
+                        type="button" aria-label="返回上一页">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                </button>
                 <h1 class="page-title">本子详情</h1>
             </div>
             <button id="btn-detail-more" class="btn small ghost detail-more-btn"
@@ -411,7 +423,9 @@
         <div class="page-scroll">
             <div class="well detail-card">
                 <div class="detail-top">
-                    <div id="detail-cover-wrap" class="detail-cover-wrap hidden">
+                    <div id="detail-cover-wrap" class="detail-cover-wrap hidden"
+                         data-cover-hint="下载封面" role="button" tabindex="0"
+                         aria-label="封面，长按下载封面" aria-disabled="false">
                         <img id="detail-cover" data-cover-aid="" alt="封面">
                     </div>
                     <div class="detail-top-main">
@@ -456,6 +470,16 @@
                                 <i style="--a:90deg"></i><i style="--a:135deg"></i>
                                 <i style="--a:180deg"></i><i style="--a:225deg"></i>
                                 <i style="--a:270deg"></i><i style="--a:315deg"></i>
+                            </span>
+                        </button>
+                        <button id="btn-detail-quick-download"
+                                class="detail-circle-btn detail-download-btn"
+                                type="button"
+                                aria-label="下载本子" title="下载本子" disabled>
+                            <span class="detail-circle-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24">
+                                    <path d="M12 4v10.2M7.8 9.8 12 14l4.2-4.2M4 20h16"/>
+                                </svg>
                             </span>
                         </button>
                         <button id="btn-detail-comments"
@@ -539,8 +563,10 @@
     <section id="page-favorites" class="page hidden">
         <header class="page-head">
             <div class="head-left">
-                <button id="btn-fav-back" class="btn small ghost"
-                        aria-label="返回">← 返回</button>
+                <button id="btn-fav-back" class="btn small ghost nav-back-btn"
+                        type="button" aria-label="返回上一页">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                </button>
                 <h1 class="page-title">我的收藏</h1>
             </div>
             <div class="head-actions">
@@ -559,8 +585,10 @@
     <section id="page-history" class="page hidden">
         <header class="page-head">
             <div class="head-left">
-                <button id="btn-history-back" class="btn small ghost"
-                        aria-label="返回">← 返回</button>
+                <button id="btn-history-back" class="btn small ghost nav-back-btn"
+                        type="button" aria-label="返回上一页">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                </button>
                 <h1 class="page-title">观看记录</h1>
             </div>
             <button id="btn-history-clear" class="btn small ghost">清空</button>
@@ -577,8 +605,10 @@
     <section id="page-oracle" class="page hidden">
         <header class="page-head">
             <div class="head-left">
-                <button id="btn-oracle-back" class="btn small ghost"
-                        aria-label="返回首页">← 返回</button>
+                <button id="btn-oracle-back" class="btn small ghost nav-back-btn"
+                        type="button" aria-label="返回首页">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                </button>
                 <h1 class="page-title">本子之神</h1>
             </div>
             <div class="head-actions">
@@ -798,7 +828,11 @@
     <section id="page-settings" class="page hidden">
         <header class="page-head">
             <div class="head-left">
-                <button id="btn-settings-back" class="btn ghost" type="button">← 个人</button>
+                <button id="btn-settings-back"
+                        class="btn small ghost nav-back-btn" type="button"
+                        aria-label="返回个人页">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                </button>
                 <h1 class="page-title">下载设置</h1>
             </div>
         </header>
@@ -832,6 +866,38 @@
                 </div>
                 <div class="field">
                     <label class="switch">
+                        <input id="cfg-save-cover" type="checkbox" checked>
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">保存封面文件 cover.jpg</span>
+                    </label>
+                    <p class="hint">随下载的本子保存封面，转换或打包前完成。</p>
+                </div>
+                <div class="field">
+                    <label class="switch">
+                        <input id="cfg-detail-cover-long-press" type="checkbox" checked>
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">长按详情封面下载封面</span>
+                    </label>
+                    <p class="hint">开启后，在详情页按住封面约半秒可单独保存；关闭后长按不会响应。</p>
+                </div>
+                <div class="field">
+                    <label class="switch">
+                        <input id="cfg-meta-comicinfo" type="checkbox" checked>
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">ComicInfo.xml 元数据</span>
+                    </label>
+                    <p class="hint">供 Komga、Kavita、Mihon 等漫画阅读器识别书名、作者、标签和章节。</p>
+                </div>
+                <div class="field">
+                    <label class="switch">
+                        <input id="cfg-meta-calibre" type="checkbox">
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="switch-text">Calibre metadata.opf</span>
+                    </label>
+                    <p class="hint">方便把图片文件夹导入 Calibre；关闭时可减少额外文件。</p>
+                </div>
+                <div class="field">
+                    <label class="switch">
                         <input id="cfg-cleanup" type="checkbox" checked>
                         <span class="track" aria-hidden="true"></span>
                         <span class="switch-text">导出后删除图片文件夹</span>
@@ -845,6 +911,19 @@
                         <option value="zh-tw">繁体</option>
                         <option value="none">不转换</option>
                     </select>
+                </div>
+            </div>
+
+            <div class="well preference-manager">
+                <div class="home-head">
+                    <h2 class="well-title">已屏蔽标签</h2>
+                    <button id="btn-clear-avoid-tags"
+                            class="btn small ghost hidden"
+                            type="button">全部恢复</button>
+                </div>
+                <p class="hint">这些标签来自“不感兴趣”反馈，会减少同类推荐。</p>
+                <div id="avoid-tag-list" class="chip-row preference-list">
+                    <span class="hint">暂无已屏蔽标签</span>
                 </div>
             </div>
 
@@ -1052,8 +1131,10 @@
     <section id="page-log" class="page hidden">
         <header class="page-head">
             <div class="head-left">
-                <button id="btn-log-back" class="btn small ghost"
-                        aria-label="返回">← 返回</button>
+                <button id="btn-log-back" class="btn small ghost nav-back-btn"
+                        type="button" aria-label="返回设置页">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                </button>
                 <h1 class="page-title">运行日志</h1>
             </div>
         </header>
@@ -1112,6 +1193,53 @@
 </nav>
 
 </main>
+
+<!-- ================= 书架 · 长按操作面板 ================= -->
+<div id="library-action-sheet" class="detail-sheet-overlay hidden"
+     aria-hidden="true">
+    <div id="library-action-scrim" class="detail-sheet-scrim"
+         aria-hidden="true"></div>
+    <section id="library-action-panel" class="detail-sheet library-action-sheet"
+             role="dialog" aria-modal="true"
+             aria-labelledby="library-action-title" tabindex="-1">
+        <div class="detail-sheet-handle" aria-hidden="true"></div>
+        <header class="detail-sheet-head library-action-head">
+            <div class="library-action-heading">
+                <h2 id="library-action-title" class="detail-sheet-title">本子操作</h2>
+                <p id="library-action-meta" class="library-action-meta"></p>
+            </div>
+            <button id="btn-library-action-close" class="detail-sheet-close"
+                    type="button" aria-label="关闭本子操作">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m6 6 12 12M18 6 6 18" stroke="currentColor"
+                          stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+            </button>
+        </header>
+        <div id="library-action-grid" class="detail-more-grid library-action-grid">
+            <button id="btn-library-action-export" class="detail-more-action"
+                    type="button">
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M12 15V5m-4 4 4-4 4 4M5 20h14"/>
+                    </svg>
+                </span>
+                <span class="detail-more-label">导出文件</span>
+            </button>
+            <button id="btn-library-action-delete"
+                    class="detail-more-action library-action-delete"
+                    type="button">
+                <span class="detail-more-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M5 7h14M9 7V4h6v3m2 0-1 13H8L7 7m3 4v5m4-5v5"/>
+                    </svg>
+                </span>
+                <span class="detail-more-label">删除本子</span>
+            </button>
+        </div>
+        <p class="hint detail-more-hint">点击整张本子卡片可直接打开；长按可再次打开此菜单。</p>
+    </section>
+</div>
 
 
 <!-- ================= 详情 · 更多操作面板 ================= -->
@@ -1182,6 +1310,137 @@
             </button>
         </div>
         <p class="hint detail-more-hint">云端操作会同步到账号；本地收藏与云收藏分开保存。</p>
+    </section>
+</div>
+
+<!-- ================= 首页 · 推荐偏好面板 ================= -->
+<div id="home-interest-sheet" class="detail-sheet-overlay hidden"
+     aria-hidden="true">
+    <div class="detail-sheet-scrim" aria-hidden="true"></div>
+    <section id="home-interest-panel"
+             class="detail-sheet home-interest-sheet"
+             role="dialog" aria-modal="true"
+             aria-labelledby="home-interest-sheet-title" tabindex="-1">
+        <div class="detail-sheet-handle" aria-hidden="true"></div>
+        <header class="detail-sheet-head home-interest-head">
+            <h2 id="home-interest-sheet-title" class="detail-sheet-title">
+                调整推荐偏好
+            </h2>
+            <button id="btn-home-interest-close" class="detail-sheet-close"
+                    type="button" aria-label="关闭推荐偏好">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m6 6 12 12M18 6 6 18"
+                          stroke="currentColor" stroke-width="1.8"
+                          stroke-linecap="round"/>
+                </svg>
+            </button>
+        </header>
+        <div class="home-interest-body">
+            <div class="home-interest-target">
+                <div class="home-interest-cover" aria-hidden="true">
+                    <span>JM</span>
+                    <img id="home-interest-cover" alt="">
+                </div>
+                <div class="home-interest-target-copy">
+                    <p id="home-interest-work-title"
+                       class="home-interest-work-title"></p>
+                    <p id="home-interest-work-id"
+                       class="home-interest-work-meta"></p>
+                </div>
+            </div>
+            <div id="home-interest-main-step" class="home-interest-step">
+                <div class="home-interest-actions" role="group"
+                     aria-label="这张推荐的偏好">
+                    <button id="btn-home-interest-like"
+                            class="home-interest-action is-like"
+                            type="button" aria-pressed="false">
+                        <span class="home-interest-action-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24">
+                                <path d="M12 20.5S4.5 16 4.5 10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 3c0 5.8-7.5 10.3-7.5 10.3Z"/>
+                            </svg>
+                        </span>
+                        <span class="home-interest-action-copy">
+                            <strong>感兴趣</strong>
+                            <small>之后会多推荐类似内容</small>
+                        </span>
+                        <span class="home-interest-choice" aria-hidden="true">
+                            <svg viewBox="0 0 24 24">
+                                <path d="m5.5 12.5 4 4 9-9"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <button id="btn-home-interest-dislike"
+                            class="home-interest-action is-dislike"
+                            type="button" aria-pressed="false">
+                        <span class="home-interest-action-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24">
+                                <path d="M3.5 12s3.2-5.2 8.5-5.2S20.5 12 20.5 12s-3.2 5.2-8.5 5.2S3.5 12 3.5 12Z"/>
+                                <circle cx="12" cy="12" r="2.3"/>
+                                <path d="m5 5 14 14"/>
+                            </svg>
+                        </span>
+                        <span class="home-interest-action-copy">
+                            <strong>不感兴趣</strong>
+                            <small>减少类似内容，并从首页移除</small>
+                        </span>
+                        <span class="home-interest-choice" aria-hidden="true">
+                            <svg viewBox="0 0 24 24">
+                                <path d="m5.5 12.5 4 4 9-9"/>
+                            </svg>
+                        </span>
+                    </button>
+                </div>
+                <button id="btn-home-interest-cancel"
+                        class="btn ghost block home-interest-cancel"
+                        type="button">取消</button>
+            </div>
+            <div id="home-interest-dislike-step"
+                 class="home-interest-step home-interest-feedback hidden">
+                <p class="home-interest-feedback-lead">
+                    选填。告诉我们原因，并点选不想再看到的标签。
+                </p>
+                <section class="home-interest-field">
+                    <div class="home-interest-field-head">
+                        <strong>为什么不感兴趣？</strong>
+                        <span>可多选</span>
+                    </div>
+                    <div id="home-interest-reasons"
+                         class="home-interest-picks" role="group"
+                         aria-label="不感兴趣的原因">
+                        <button class="home-interest-pick" type="button"
+                                aria-pressed="false">画风不喜欢</button>
+                        <button class="home-interest-pick" type="button"
+                                aria-pressed="false">剧情不喜欢</button>
+                        <button class="home-interest-pick" type="button"
+                                aria-pressed="false">角色不喜欢</button>
+                        <button class="home-interest-pick" type="button"
+                                aria-pressed="false">已经看过</button>
+                        <button class="home-interest-pick" type="button"
+                                aria-pressed="false">质量或翻译不佳</button>
+                        <button class="home-interest-pick" type="button"
+                                aria-pressed="false">只是不想看</button>
+                    </div>
+                </section>
+                <section class="home-interest-field">
+                    <div class="home-interest-field-head">
+                        <strong>选择不感兴趣的标签</strong>
+                        <span>可多选</span>
+                    </div>
+                    <div id="home-interest-tags"
+                         class="home-interest-picks" role="group"
+                         aria-label="不感兴趣的标签"></div>
+                </section>
+                <div class="home-interest-feedback-actions">
+                    <button id="btn-home-interest-dislike-back"
+                            class="btn ghost nav-back-btn" type="button"
+                            aria-label="返回感兴趣选项">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-return"></use></svg>
+                    </button>
+                    <button id="btn-home-interest-dislike-confirm"
+                            class="btn danger" type="button">确认不感兴趣</button>
+                </div>
+            </div>
+        </div>
     </section>
 </div>
 

@@ -432,33 +432,43 @@ async function checkDynamicHeader() {
         (() => {
             const el = document.querySelector('#page-settings .page-title');
             const old = el.textContent;
-            el.textContent = '一个用于验证动态高度和换行的页面标题'.repeat(8);
+            el.textContent = '一个用于验证单行省略的页面标题'.repeat(8);
             return old;
         })()
     `);
     await sleep(320);
     const after = await cdp.evaluate(
         `window.__jmGlassProbe.measure('page-settings', '#page-settings .page-scroll')`);
-    assert(after.header.height > before.header.height + 2,
+    const titleState = await cdp.evaluate(`
+        (() => {
+            const el = document.querySelector('#page-settings .page-title');
+            const style = getComputedStyle(el);
+            return {
+                whiteSpace: style.whiteSpace,
+                overflow: style.overflow,
+                textOverflow: style.textOverflow,
+                scrollWidth: el.scrollWidth,
+                clientWidth: el.clientWidth
+            };
+        })()
+    `);
+    assert(Math.abs(after.header.height - before.header.height) < 0.6,
         JSON.stringify({ before, after }));
+    assert.equal(titleState.whiteSpace, 'nowrap', JSON.stringify(titleState));
+    assert.equal(titleState.textOverflow, 'ellipsis', JSON.stringify(titleState));
+    assert(titleState.scrollWidth > titleState.clientWidth,
+        JSON.stringify(titleState));
     assert(
         after.header.bottom <= after.first.top + 0.5,
         JSON.stringify({ after }),
     );
     assert(
-        after.target.paddingTop > before.target.paddingTop + 2,
-        JSON.stringify({ before, after }),
-    );
-    assert(
-        Math.abs(
-            (after.target.paddingTop - before.target.paddingTop) -
-            (after.header.height - before.header.height)
-        ) < 2,
+        Math.abs(after.target.paddingTop - before.target.paddingTop) < 0.6,
         JSON.stringify({ before, after }),
     );
     await cdp.evaluate(`
         document.querySelector('#page-settings .page-title').textContent =
-            ${JSON.stringify('下载设置')};
+            ${JSON.stringify(title)};
     `);
     await sleep(220);
     const restored = await cdp.evaluate(

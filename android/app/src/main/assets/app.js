@@ -24,11 +24,13 @@
     var coverCache = {};   // album_id -> ".covers/xxx.jpg"
     var downloadState = {
         total: 0, running: false, ready: false, doneMax: {},
-        mode: 'single', resumed: false, remaining: 0
+        mode: 'single', resumed: false, remaining: 0, paused: false
     };
     var libraryState = {
         items: [], pendingDelete: null, pendingBatch: null,
-        manage: false, checked: {}, openPending: false, openId: ''
+        manage: false, checked: {}, openPending: false, openId: '',
+        openSeq: 0, actionItem: null, sheetOpen: false,
+        sheetReturnFocus: null, sheetTimer: 0, sheetOpenedAt: 0
     };
     var migrationState = { busy: false };
     var favoritesState = { items: [] };
@@ -98,6 +100,10 @@
                  commentReturnFocus: null, moreReturnFocus: null }
     };
     var detailSeq = 0;
+    var detailCoverDownload = {
+        busy: false, albumId: '', timer: 0, cancelPress: null,
+        longPressEnabled: true
+    };
     var activeTab = 'home';
     var previousTab = null;   // 供收藏 / 日志页的「← 返回」使用
     var homeState = {
@@ -119,6 +125,11 @@
     var onlineSeq = 0;
     var pickerState = { overlay: null };
     var modalConfirmAction = null;   // 通用确认弹窗的 OK 回调（如「不感兴趣」）
+    var homeInterestState = {
+        open: false, item: null, returnFocus: null, closeTimer: 0,
+        openedAt: 0, step: 'main', tagsSeq: 0,
+        tagsLoading: false, tagsError: '', origin: 'home'
+    };
     // ------------------------------------------------------------------
     // 功能图标 / 可自定义导航
     // ------------------------------------------------------------------
@@ -344,6 +355,9 @@
                 cancelBtn.classList.add('hidden');
             }
             if (loadingCancelTimer) { clearTimeout(loadingCancelTimer); }
+            var cancelDelay = options && options.cancelDelay !== undefined
+                ? Math.max(0, Number(options.cancelDelay) || 0)
+                : LOADING_CANCEL_DELAY;
             loadingCancelTimer = setTimeout(function () {
                 loadingCancelTimer = null;
                 var box = $('loading');
@@ -351,7 +365,7 @@
                 if (box && !box.classList.contains('hidden') && btn) {
                     btn.classList.remove('hidden');
                 }
-            }, LOADING_CANCEL_DELAY);
+            }, cancelDelay);
         }
         if (!loadingTimer) {
             loadingStart = Date.now();
@@ -423,6 +437,15 @@
     }
 
     function onPdfProgress(ev) {
+        if (!libraryState.openPending) { return; }
+        if (libraryState.openId && ev && ev.id !== undefined &&
+                String(ev.id) !== String(libraryState.openId)) {
+            return;
+        }
+        if (ev && ev.seq !== undefined && Number(ev.seq) > 0 &&
+                Number(ev.seq) !== Number(libraryState.openSeq)) {
+            return;
+        }
         var total = Number(ev.total) || 0;
         var page = Number(ev.page) || 0;
         if (total > 0) {
@@ -939,12 +962,9 @@
         dislike.textContent = '不感兴趣';
         dislike.setAttribute('aria-label', '不感兴趣并看下一本');
         dislike.addEventListener('click', function (e) {
+            e.preventDefault();
             e.stopPropagation();
-            feedState.interest[aid] = 'dislike';
-            feedState.suppressInterestToast[aid] = true;
-            setInterest(it, 'dislike');
-            dismissFeedCard(aid);
-            toast('已减少此类推荐');
+            openHomeInterestSheet(it, dislike, 'dislike', 'feed');
         });
         actions.appendChild(open);
         actions.appendChild(like);
@@ -1166,6 +1186,11 @@
             log('未检测到 Android 原生桥（用浏览器打开时属正常现象）', 'WARN');
         }
     }
+    window.JMDownloadCommand = {
+        pause: function () { callNative({ action: 'pause' }); },
+        resume: function () { callNative({ action: 'resume' }); },
+        cancel: function () { callNative({ action: 'cancel' }); }
+    };
 
     // ------------------------------------------------------------------
     // UI 小工具
@@ -1538,15 +1563,319 @@
                          : { action: 'home' });
     }
 
-    function setInterest(item, state) {
+    function setInterest(item, state, feedback) {
         var id = item && (item.id || item.album_id);
         if (!id) { return; }
-        callNative({
+        var request = {
             action: 'interest', id: String(id), state: state,
             title: item.title || '',
             tags: item.tags || [],
             authors: item.authors || []
+        };
+        if (feedback) {
+            request.reasons = Array.isArray(feedback.reasons)
+                ? feedback.reasons.slice(0, 6) : [];
+            request.avoidTags = Array.isArray(feedback.avoidTags)
+                ? feedback.avoidTags.slice(0, 12) : [];
+        }
+        callNative(request);
+    }
+
+    function updateHomeInterestSheet() {
+        var item = homeInterestState.item || {};
+        var id = String(item.id || '');
+        var title = $('home-interest-work-title');
+        var meta = $('home-interest-work-id');
+        var cover = $('home-interest-cover');
+        if (title) { title.textContent = item.title || ('JM' + id); }
+        if (meta) { meta.textContent = 'JM' + id; }
+        if (cover) {
+            var rel = item.coverUrl || coverCache[id] || '';
+            cover.classList.remove('loaded');
+            cover.onload = function () { cover.classList.add('loaded'); };
+            cover.onerror = function () {
+                cover.classList.remove('loaded');
+                cover.removeAttribute('src');
+            };
+            if (rel) { cover.src = LIB_BASE + rel; }
+            else { cover.removeAttribute('src'); }
+        }
+        var current = id === String(detailState.id)
+            ? (detailState.interest || '') : (feedState.interest[id] || '');
+        var like = $('btn-home-interest-like');
+        var dislike = $('btn-home-interest-dislike');
+        if (like) {
+            like.setAttribute('aria-pressed',
+                current === 'like' ? 'true' : 'false');
+            like.setAttribute('aria-label', current === 'like'
+                ? '已感兴趣，再按一次可取消'
+                : '感兴趣，之后会多推荐类似内容');
+        }
+        if (dislike) {
+            dislike.setAttribute('aria-pressed',
+                current === 'dislike' ? 'true' : 'false');
+        }
+    }
+
+    function clearHomeInterestPicks(container) {
+        if (!container) { return; }
+        Array.prototype.forEach.call(
+            container.querySelectorAll('.home-interest-pick'),
+            function (button) {
+                button.setAttribute('aria-pressed', 'false');
+            });
+    }
+
+    function renderHomeInterestTags() {
+        var container = $('home-interest-tags');
+        if (!container) { return; }
+        var confirm = $('btn-home-interest-dislike-confirm');
+        container.innerHTML = '';
+        if (confirm) { confirm.disabled = !!homeInterestState.tagsLoading; }
+        if (homeInterestState.tagsLoading) {
+            var loading = document.createElement('p');
+            loading.className = 'home-interest-picks-empty';
+            loading.textContent = '正在读取作品标签…';
+            container.appendChild(loading);
+            return;
+        }
+        if (homeInterestState.tagsError) {
+            var failed = document.createElement('div');
+            failed.className =
+                'home-interest-picks-empty home-interest-tags-status';
+            var failureText = document.createElement('span');
+            failureText.textContent = '标签读取失败，仍可直接确认不感兴趣。';
+            var retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'btn small soft';
+            retry.textContent = '重试';
+            retry.addEventListener('click', requestHomeInterestTags);
+            failed.appendChild(failureText);
+            failed.appendChild(retry);
+            container.appendChild(failed);
+            return;
+        }
+        var item = homeInterestState.item || {};
+        var tags = [];
+        var seen = {};
+        (item.tags || []).forEach(function (raw) {
+            var tag = String(raw || '').trim();
+            var key = tag.toLowerCase();
+            if (!tag || seen[key]) { return; }
+            seen[key] = true;
+            tags.push(tag);
         });
+        tags = tags.slice(0, 12);
+        if (!tags.length) {
+            var empty = document.createElement('p');
+            empty.className = 'home-interest-picks-empty';
+            empty.textContent = '这本没有可选择的标签，仍可直接确认不感兴趣。';
+            container.appendChild(empty);
+            return;
+        }
+        tags.forEach(function (tag) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'home-interest-pick';
+            button.dataset.tag = tag;
+            button.setAttribute('aria-pressed', 'false');
+            button.textContent = tag;
+            container.appendChild(button);
+        });
+    }
+
+    function requestHomeInterestTags() {
+        var item = homeInterestState.item;
+        if (!homeInterestState.open || !item || !item.id) { return; }
+        homeInterestState.tagsSeq += 1;
+        var seq = homeInterestState.tagsSeq;
+        homeInterestState.tagsLoading = true;
+        homeInterestState.tagsError = '';
+        if (homeInterestState.step === 'dislike') {
+            renderHomeInterestTags();
+        }
+        callNative({
+            action: 'interestTags',
+            id: String(item.id),
+            seq: seq
+        });
+    }
+
+    function onInterestTags(ev) {
+        if (!homeInterestState.open || !homeInterestState.item) { return; }
+        var seq = Number(ev && ev.seq);
+        if (seq && seq !== homeInterestState.tagsSeq) { return; }
+        var id = String((ev && ev.id) || '');
+        if (id !== String(homeInterestState.item.id)) { return; }
+        homeInterestState.tagsLoading = false;
+        if (ev && ev.error) {
+            homeInterestState.tagsError = String(ev.error);
+        } else {
+            homeInterestState.tagsError = '';
+            homeInterestState.item.tags = Array.isArray(ev && ev.tags)
+                ? ev.tags.map(function (tag) {
+                    return String(tag || '').trim();
+                }).filter(function (tag) { return !!tag; }) : [];
+        }
+        if (homeInterestState.step === 'dislike') {
+            renderHomeInterestTags();
+        }
+    }
+
+    function showHomeInterestStep(step) {
+        var feedback = step === 'dislike';
+        homeInterestState.step = feedback ? 'dislike' : 'main';
+        var title = $('home-interest-sheet-title');
+        var mainStep = $('home-interest-main-step');
+        var feedbackStep = $('home-interest-dislike-step');
+        if (title) {
+            title.textContent = feedback
+                ? '为什么不感兴趣？' : '调整推荐偏好';
+        }
+        if (mainStep) { mainStep.classList.toggle('hidden', feedback); }
+        if (feedbackStep) {
+            feedbackStep.classList.toggle('hidden', !feedback);
+        }
+        if (feedback) {
+            clearHomeInterestPicks($('home-interest-reasons'));
+            renderHomeInterestTags();
+            var first = $('home-interest-reasons') &&
+                $('home-interest-reasons').querySelector('.home-interest-pick');
+            if (first) {
+                try { first.focus({ preventScroll: true }); }
+                catch (e) { try { first.focus(); } catch (e2) {} }
+            }
+        } else {
+            var dislike = $('btn-home-interest-dislike');
+            if (dislike) {
+                try { dislike.focus({ preventScroll: true }); }
+                catch (e) { try { dislike.focus(); } catch (e2) {} }
+            }
+        }
+    }
+
+    function openHomeInterestSheet(item, trigger, initialStep, origin) {
+        var id = item && (item.id || item.album_id);
+        if (!id) { return; }
+        if (homeInterestState.open &&
+                String(homeInterestState.item && homeInterestState.item.id) ===
+                String(id)) {
+            return;
+        }
+        if (homeInterestState.open) { closeHomeInterestSheet(false, true); }
+        var overlay = $('home-interest-sheet');
+        if (!overlay) { return; }
+        homeInterestState.open = true;
+        homeInterestState.openedAt = Date.now();
+        homeInterestState.item = {
+            id: String(id),
+            title: item.title || ('JM' + id),
+            tags: Array.isArray(item.tags) ? item.tags.slice() : [],
+            authors: Array.isArray(item.authors) ? item.authors.slice() : [],
+            coverUrl: item.coverUrl || coverCache[String(id)] || ''
+        };
+        homeInterestState.returnFocus = trigger || null;
+        homeInterestState.origin = origin || (
+            trigger && trigger.closest &&
+                trigger.closest('#feed-inner') ? 'feed'
+                : (trigger && trigger.closest &&
+                    trigger.closest('#detail-more-sheet') ? 'detail' : 'home')
+        );
+        homeInterestState.tagsLoading = false;
+        homeInterestState.tagsError = '';
+        updateHomeInterestSheet();
+        showHomeInterestStep(initialStep === 'dislike' ? 'dislike' : 'main');
+        if (!homeInterestState.item.tags.length) {
+            requestHomeInterestTags();
+        }
+        overlay.classList.remove('hidden');
+        overlay.setAttribute('aria-hidden', 'false');
+        syncDetailSheetViewport();
+        void overlay.offsetWidth;
+        overlay.classList.add('is-open');
+        setDetailScreenInert(true);
+        focusDetailSheetClose('btn-home-interest-close');
+    }
+
+    function closeHomeInterestSheet(restoreFocus, immediate) {
+        if (!homeInterestState.open) { return false; }
+        homeInterestState.open = false;
+        homeInterestState.tagsSeq += 1;
+        homeInterestState.tagsLoading = false;
+        homeInterestState.tagsError = '';
+        var overlay = $('home-interest-sheet');
+        var focusTarget = homeInterestState.returnFocus;
+        homeInterestState.returnFocus = null;
+        if (overlay) { overlay.classList.remove('is-open'); }
+        if (homeInterestState.closeTimer) {
+            clearTimeout(homeInterestState.closeTimer);
+            homeInterestState.closeTimer = 0;
+        }
+        var finish = function () {
+            homeInterestState.closeTimer = 0;
+            if (homeInterestState.open) { return; }
+            if (overlay) {
+                overlay.classList.add('hidden');
+                overlay.setAttribute('aria-hidden', 'true');
+            }
+            homeInterestState.item = null;
+            homeInterestState.openedAt = 0;
+            homeInterestState.step = 'main';
+            if (!detailState.sheet.commentOpen &&
+                    !detailState.sheet.moreOpen) {
+                setDetailScreenInert(false);
+            }
+            if (restoreFocus && focusTarget &&
+                    document.documentElement.contains(focusTarget) &&
+                    focusTarget.focus) {
+                try { focusTarget.focus({ preventScroll: true }); }
+                catch (e) { try { focusTarget.focus(); } catch (e2) {} }
+            }
+        };
+        if (immediate || detailMotionReduced()) {
+            finish();
+            return true;
+        }
+        homeInterestState.closeTimer = setTimeout(function () {
+            finish();
+        }, detailMotionDuration('--motion-sheet-out', 220) + 20);
+        return true;
+    }
+
+    function chooseHomeInterest(nextState) {
+        var item = homeInterestState.item;
+        if (!item) { return; }
+        if (nextState === 'dislike') {
+            showHomeInterestStep('dislike');
+            return;
+        }
+        var id = String(item.id || '');
+        var current = feedState.interest[id] || '';
+        var next = current === nextState ? '' : nextState;
+        closeHomeInterestSheet(next === 'like', false);
+        setInterest(item, next);
+    }
+
+    function confirmHomeDislike() {
+        var item = homeInterestState.item;
+        if (!item) { return; }
+        var origin = homeInterestState.origin;
+        var reasons = [];
+        Array.prototype.forEach.call(
+            document.querySelectorAll(
+                '#home-interest-reasons .home-interest-pick[aria-pressed="true"]'),
+            function (button) { reasons.push(button.textContent.trim()); });
+        var avoidTags = [];
+        Array.prototype.forEach.call(
+            document.querySelectorAll(
+                '#home-interest-tags .home-interest-pick[aria-pressed="true"]'),
+            function (button) { avoidTags.push(button.dataset.tag || ''); });
+        closeHomeInterestSheet(false, false);
+        setInterest(item, 'dislike', {
+            reasons: reasons,
+            avoidTags: avoidTags.filter(function (tag) { return !!tag; })
+        });
+        if (origin === 'feed') { dismissFeedCard(item.id); }
     }
 
     function makeHomeCover(it) {
@@ -1557,6 +1886,7 @@
         cover.appendChild(ph);
         var img = document.createElement('img');
         img.alt = '';
+        img.draggable = false;
         img.loading = 'lazy';
         img.dataset.coverAid = String(it.id || '');
         img.onload = function () {
@@ -1573,33 +1903,92 @@
         return cover;
     }
 
-    function makeFeedCard(it) {
-        // 推荐流卡片：整卡可点进详情；右上角是小的「×」，
-        // 点击后必须二次确认，避免误触直接标记不感兴趣。
+    function bindHomeCardPress(card, it) {
+        var pressTimer = 0;
+        var visualTimer = 0;
+        var startX = 0;
+        var startY = 0;
+        var lastLongPressAt = 0;
+        var clearPress = function () {
+            if (pressTimer) { clearTimeout(pressTimer); pressTimer = 0; }
+            if (visualTimer) { clearTimeout(visualTimer); visualTimer = 0; }
+            card.classList.remove('is-long-pressing');
+        };
+        var trigger = function () {
+            pressTimer = 0;
+            if (visualTimer) { clearTimeout(visualTimer); visualTimer = 0; }
+            card.classList.remove('is-long-pressing');
+            if (!card.isConnected || homeInterestState.open) { return; }
+            lastLongPressAt = Date.now();
+            openHomeInterestSheet(it, card);
+        };
+        card.addEventListener('pointerdown', function (ev) {
+            if (ev.button !== 0 || homeInterestState.open) { return; }
+            clearPress();
+            startX = ev.clientX;
+            startY = ev.clientY;
+            visualTimer = setTimeout(function () {
+                visualTimer = 0;
+                card.classList.add('is-long-pressing');
+            }, 120);
+            pressTimer = setTimeout(trigger, 480);
+        });
+        card.addEventListener('pointermove', function (ev) {
+            if (!pressTimer) { return; }
+            if (Math.abs(ev.clientX - startX) > 12 ||
+                    Math.abs(ev.clientY - startY) > 12) {
+                clearPress();
+            }
+        });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (name) {
+            card.addEventListener(name, clearPress);
+        });
+        card.addEventListener('contextmenu', function (ev) {
+            ev.preventDefault();
+            clearPress();
+            if (homeInterestState.open) { return; }
+            lastLongPressAt = Date.now();
+            openHomeInterestSheet(it, card);
+        });
+        card.addEventListener('click', function (ev) {
+            if (homeInterestState.open ||
+                    Date.now() - lastLongPressAt < 700) {
+                ev.preventDefault();
+                return;
+            }
+            openDetail(it.id);
+        });
+        card.addEventListener('keydown', function (ev) {
+            if (ev.key === 'ContextMenu' ||
+                    (ev.shiftKey && ev.key === 'F10')) {
+                ev.preventDefault();
+                openHomeInterestSheet(it, card);
+                return;
+            }
+            if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                openDetail(it.id);
+            }
+        });
+    }
+
+    function makeHomeCard(it) {
+        // 首页所有推荐卡统一为整卡进入详情，长按或右键调整推荐偏好。
         var card = document.createElement('div');
-        card.className = 'home-card feed-card';
+        card.className = 'home-card';
         card.dataset.aid = String(it.id || '');
         card.setAttribute('role', 'button');
+        card.setAttribute('aria-haspopup', 'dialog');
+        card.setAttribute('aria-controls', 'home-interest-sheet');
         card.tabIndex = 0;
         var label = it.title || ('JM' + it.id);
+        card.setAttribute('aria-label',
+            label + '，长按可调整推荐偏好');
+        var id = String(it.id || '');
+        if (feedState.interest[id] === 'like') {
+            card.classList.add('is-liked');
+        }
         var cover = makeHomeCover(it);
-        var dislike = document.createElement('button');
-        dislike.type = 'button';
-        dislike.className = 'feed-dislike';
-        dislike.textContent = '×';
-        dislike.setAttribute('aria-label', '不感兴趣');
-        dislike.title = '不感兴趣';
-        dislike.addEventListener('click', function (e) {
-            e.preventDefault();
-            e.stopPropagation();
-            openConfirm(
-                '对「' + label + '」不感兴趣？\n\n' +
-                '将减少同类推荐，之后可在详情页点「不感兴趣」恢复。',
-                '不感兴趣',
-                function () { setInterest(it, 'dislike'); }
-            );
-        });
-        cover.appendChild(dislike);
         var title = document.createElement('div');
         title.className = 'home-card-title';
         title.textContent = label;
@@ -1609,13 +1998,7 @@
         card.appendChild(cover);
         card.appendChild(title);
         card.appendChild(meta);
-        card.addEventListener('click', function () { openDetail(it.id); });
-        card.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                openDetail(it.id);
-            }
-        });
+        bindHomeCardPress(card, it);
         return card;
     }
 
@@ -1630,7 +2013,8 @@
         head.className = 'home-head';
         var h = document.createElement('h2');
         h.className = 'home-title';
-        h.textContent = sec.title || '';
+        h.textContent = sec.key === 'for_you'
+            ? '为您推荐' : (sec.title || '');
         head.appendChild(h);
         if (sec.kind) {
             var all = document.createElement('button');
@@ -1645,27 +2029,9 @@
         wrap.appendChild(head);
 
         var row = document.createElement('div');
-        row.className = feed ? 'home-row home-grid' : 'home-row';
+        row.className = 'home-row home-grid';
         items.forEach(function (it) {
-            if (feed) {
-                row.appendChild(makeFeedCard(it));
-                return;
-            }
-            var card = document.createElement('button');
-            card.type = 'button';
-            card.className = 'home-card';
-            var cover = makeHomeCover(it);
-            var title = document.createElement('div');
-            title.className = 'home-card-title';
-            title.textContent = it.title || ('JM' + it.id);
-            var meta = document.createElement('div');
-            meta.className = 'home-card-meta';
-            meta.textContent = 'JM' + it.id;
-            card.appendChild(cover);
-            card.appendChild(title);
-            card.appendChild(meta);
-            card.addEventListener('click', function () { openDetail(it.id); });
-            row.appendChild(card);
+            row.appendChild(makeHomeCard(it));
         });
         wrap.appendChild(row);
         return wrap;
@@ -3955,7 +4321,8 @@
     function setActionsEnabled(enabled) {
         ['btn-search',
          'btn-dl-page-search', 'btn-ranking-download',
-         'btn-detail-download', 'btn-detail-online']
+         'btn-detail-download', 'btn-detail-quick-download',
+         'btn-detail-online']
             .forEach(function (id) {
                 var el = $(id);
                 if (el) { el.disabled = !enabled; }
@@ -4050,7 +4417,10 @@
             loadRanking(1);
         }
         if (name === 'profile') { enterProfilePage(); }
-        if (name === 'settings') { refreshCacheInfo(); }
+        if (name === 'settings') {
+            refreshCacheInfo();
+            loadInterestPreferences();
+        }
     }
 
     function goBack(fallback) {
@@ -4093,11 +4463,17 @@
             case 'comments':   onComments(ev); break;
             case 'commentsError': onCommentsError(ev); break;
             case 'interestChanged': onInterestChanged(ev); break;
+            case 'interestTags': onInterestTags(ev); break;
+            case 'interestPreferences': renderInterestPreferences(ev); break;
             case 'imgProgress': onImgProgress(ev); break;
             case 'progress':   onProgress(ev); break;
             case 'downloadStarted': onDownloadStarted(ev); break;
+            case 'downloadPaused': onDownloadPaused(ev); break;
+            case 'downloadResumed': onDownloadResumed(ev); break;
             case 'downloadCancelling': onDownloadCancelling(ev); break;
             case 'downloadDone':    onDownloadDone(ev); break;
+            case 'coverDownloaded': onCoverDownloaded(ev); break;
+            case 'coverDownloadError': onCoverDownloadError(ev); break;
             case 'library':     onLibrary(ev); break;
             case 'migrationProgress': onMigrationProgress(ev); break;
             case 'migrationCopyDone': onMigrationCopyDone(ev); break;
@@ -4137,10 +4513,26 @@
                     refreshLibrary();
                 }
                 break;
-            case 'openFile':    break;   // 由 Kotlin 层处理（调用系统应用）
+            case 'openFile':
+                if (libraryState.openPending) {
+                    libraryState.openPending = false;
+                    libraryState.openId = '';
+                    libraryState.openSeq = (libraryState.openSeq || 0) + 1;
+                    hideLoading();
+                }
+                break;   // 由 Kotlin 层处理（调用系统应用）
             case 'renderPdf':   log('正在渲染 PDF…'); break;
             case 'fatal':      onFatal(ev); break;
             case 'error':
+                if (libraryState.openPending) {
+                    libraryState.openPending = false;
+                    libraryState.openId = '';
+                    libraryState.openSeq = (libraryState.openSeq || 0) + 1;
+                    hideLoading();
+                    setStatus('打开失败', 'error');
+                    toast(ev.message || '打开本子失败');
+                    break;
+                }
                 if (detailState.favoriteBusy) {
                     resetDetailFavoritePending();
                 }
@@ -4233,11 +4625,71 @@
         refreshAuthStatus();
     }
 
+    function renderInterestPreferences(ev) {
+        var box = $('avoid-tag-list');
+        var clear = $('btn-clear-avoid-tags');
+        if (!box) { return; }
+        var tags = Array.isArray(ev && ev.tags) ? ev.tags : [];
+        if (ev && (ev.operation === 'remove' || ev.operation === 'clear')) {
+            homeState.loaded = false;
+        }
+        box.innerHTML = '';
+        if (clear) { clear.classList.toggle('hidden', !tags.length); }
+        if (!tags.length) {
+            var empty = document.createElement('span');
+            empty.className = 'hint';
+            empty.textContent = '暂无已屏蔽标签';
+            box.appendChild(empty);
+            return;
+        }
+        tags.forEach(function (entry) {
+            var tag = String((entry && entry.tag) || '').trim();
+            if (!tag) { return; }
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'preference-tag';
+            button.dataset.avoidTag = tag;
+            button.setAttribute('aria-label', '恢复推荐标签 ' + tag);
+            var label = document.createElement('span');
+            label.textContent = tag;
+            var remove = document.createElement('span');
+            remove.className = 'preference-tag-remove';
+            remove.setAttribute('aria-hidden', 'true');
+            remove.textContent = '×';
+            button.appendChild(label);
+            if (Number(entry && entry.count) > 1) {
+                var count = document.createElement('small');
+                count.textContent = String(entry.count);
+                button.appendChild(count);
+            }
+            button.appendChild(remove);
+            box.appendChild(button);
+        });
+    }
+
+    function loadInterestPreferences() {
+        callNative({ action: 'interestPreferences' });
+    }
+
     function applyConfig(cfg) {
         if (!cfg) { return; }
         if (cfg.download_dir) { $('cfg-dir').value = cfg.download_dir; }
         if (cfg.export_mode)  { $('cfg-export').value = cfg.export_mode; }
         if (cfg.image_suffix) { $('cfg-suffix').value = cfg.image_suffix; }
+        if (cfg.save_cover_file !== undefined) {
+            $('cfg-save-cover').checked = !!cfg.save_cover_file;
+        }
+        if (cfg.detail_cover_long_press !== undefined) {
+            $('cfg-detail-cover-long-press').checked =
+                !!cfg.detail_cover_long_press;
+            setDetailCoverLongPressEnabled(!!cfg.detail_cover_long_press);
+        }
+        if (cfg.metadata_comicinfo !== undefined) {
+            $('cfg-meta-comicinfo').checked = !!cfg.metadata_comicinfo;
+        }
+        if (cfg.metadata_calibre !== undefined) {
+            $('cfg-meta-calibre').checked = !!cfg.metadata_calibre;
+        }
         if (cfg.client_impl)  { $('cfg-client').value = cfg.client_impl; }
         if (cfg.delete_images_after_export !== undefined) {
             $('cfg-cleanup').checked = !!cfg.delete_images_after_export;
@@ -4387,6 +4839,7 @@
             detailState.fromTab = 'download';
         }
         detailState.id = String(id || '');
+        resetDetailCoverDownload();
         detailState.data = null;
         detailState.favorite = false;
         detailState.interest = '';
@@ -4503,10 +4956,22 @@
                 closeGallery();
                 return true;
             }
+            if (libraryState.sheetOpen) {
+                closeLibraryActionSheet(false, true);
+                return true;
+            }
             if (!$('modal').classList.contains('hidden')) {
                 libraryState.pendingDelete = null;
                 libraryState.pendingBatch = null;
                 closeConfirm();
+                return true;
+            }
+            if (homeInterestState.open) {
+                if (homeInterestState.step === 'dislike') {
+                    showHomeInterestStep('main');
+                } else {
+                    closeHomeInterestSheet(true, false);
+                }
                 return true;
             }
             if (detailState.sheet.commentOpen) {
@@ -4576,6 +5041,8 @@
                          !downloadState.running);
         var btn = $('btn-detail-download');
         if (btn) { btn.disabled = !enabled; }
+        var quick = $('btn-detail-quick-download');
+        if (quick) { quick.disabled = !enabled; }
         var online = $('btn-detail-online');
         if (online) { online.disabled = !enabled; }
         Array.prototype.forEach.call(
@@ -5494,6 +5961,181 @@
         }
     }
 
+    function resetDetailCoverDownload() {
+        if (detailCoverDownload.timer) {
+            clearTimeout(detailCoverDownload.timer);
+            detailCoverDownload.timer = 0;
+        }
+        if (typeof detailCoverDownload.cancelPress === 'function') {
+            detailCoverDownload.cancelPress();
+        }
+        detailCoverDownload.busy = false;
+        detailCoverDownload.albumId = '';
+        var wrap = $('detail-cover-wrap');
+        if (wrap) {
+            wrap.classList.remove('is-long-pressing', 'is-cover-downloading',
+                'is-cover-saved', 'is-cover-error');
+        }
+    }
+
+    function setDetailCoverLongPressEnabled(enabled) {
+        detailCoverDownload.longPressEnabled = !!enabled;
+        var wrap = $('detail-cover-wrap');
+        if (!wrap) { return; }
+        wrap.setAttribute(
+            'aria-disabled',
+            detailCoverDownload.longPressEnabled ? 'false' : 'true');
+        wrap.tabIndex = detailCoverDownload.longPressEnabled ? 0 : -1;
+        if (!detailCoverDownload.longPressEnabled &&
+                typeof detailCoverDownload.cancelPress === 'function') {
+            detailCoverDownload.cancelPress();
+        }
+    }
+
+    function beginDetailCoverDownload() {
+        var aid = String(detailState.id || '');
+        if (!detailCoverDownload.longPressEnabled ||
+                !aid || !detailState.data || detailCoverDownload.busy) {
+            return false;
+        }
+        if (!window.Android || typeof window.Android.call !== 'function') {
+            toast('当前环境不支持下载封面');
+            return false;
+        }
+        var wrap = $('detail-cover-wrap');
+        if (detailCoverDownload.timer) {
+            clearTimeout(detailCoverDownload.timer);
+            detailCoverDownload.timer = 0;
+        }
+        detailCoverDownload.busy = true;
+        detailCoverDownload.albumId = aid;
+        if (wrap) {
+            wrap.classList.remove('is-long-pressing', 'is-cover-saved',
+                'is-cover-error');
+            wrap.classList.add('is-cover-downloading');
+        }
+        if (typeof window.Android.haptic === 'function') {
+            try { window.Android.haptic(); } catch (e) {}
+        }
+        callNative({
+            action: 'downloadCover',
+            id: aid,
+            title: (detailState.data && detailState.data.title) || ''
+        });
+        return true;
+    }
+
+    function settleDetailCoverDownload(kind, ev) {
+        var wrap = $('detail-cover-wrap');
+        var id = String((ev && ev.id) || '');
+        if (!wrap || id !== String(detailState.id || '')) { return; }
+        if (detailCoverDownload.timer) {
+            clearTimeout(detailCoverDownload.timer);
+            detailCoverDownload.timer = 0;
+        }
+        detailCoverDownload.busy = false;
+        detailCoverDownload.albumId = '';
+        wrap.classList.remove('is-long-pressing', 'is-cover-downloading',
+            'is-cover-saved', 'is-cover-error');
+        wrap.classList.add(kind === 'saved' ? 'is-cover-saved' : 'is-cover-error');
+        detailCoverDownload.timer = setTimeout(function () {
+            detailCoverDownload.timer = 0;
+            wrap.classList.remove('is-cover-saved', 'is-cover-error');
+        }, kind === 'saved' ? 1250 : 1600);
+    }
+
+    function onCoverDownloaded(ev) {
+        settleDetailCoverDownload('saved', ev);
+        toast('封面已保存到下载目录');
+        log('封面已保存：' + ((ev && (ev.name || ev.id)) || ''), 'SUCCESS');
+    }
+
+    function onCoverDownloadError(ev) {
+        settleDetailCoverDownload('error', ev);
+        var message = (ev && ev.message) || '封面下载失败，请稍后重试';
+        toast(message);
+        log(message, 'ERROR');
+    }
+
+    function bindDetailCoverLongPress() {
+        var wrap = $('detail-cover-wrap');
+        if (!wrap || wrap.dataset.longPressReady === '1') { return; }
+        wrap.dataset.longPressReady = '1';
+        var pressTimer = 0;
+        var visualTimer = 0;
+        var startX = 0;
+        var startY = 0;
+        var lastTriggerAt = 0;
+
+        var clearPress = function () {
+            if (pressTimer) { clearTimeout(pressTimer); pressTimer = 0; }
+            if (visualTimer) { clearTimeout(visualTimer); visualTimer = 0; }
+            wrap.classList.remove('is-long-pressing');
+        };
+        detailCoverDownload.cancelPress = clearPress;
+
+        var canStart = function (ev) {
+            return detailCoverDownload.longPressEnabled &&
+                ev && ev.button === 0 && detailState.data &&
+                detailState.id && !detailCoverDownload.busy;
+        };
+        var trigger = function () {
+            pressTimer = 0;
+            if (visualTimer) { clearTimeout(visualTimer); visualTimer = 0; }
+            wrap.classList.remove('is-long-pressing');
+            if (!detailCoverDownload.longPressEnabled ||
+                    !detailState.data || !detailState.id ||
+                    detailCoverDownload.busy) {
+                return;
+            }
+            if (Date.now() - lastTriggerAt < 700) { return; }
+            lastTriggerAt = Date.now();
+            beginDetailCoverDownload();
+        };
+
+        wrap.addEventListener('pointerdown', function (ev) {
+            if (!canStart(ev)) { return; }
+            clearPress();
+            startX = ev.clientX;
+            startY = ev.clientY;
+            visualTimer = setTimeout(function () {
+                visualTimer = 0;
+                if (!detailCoverDownload.busy) {
+                    wrap.classList.add('is-long-pressing');
+                }
+            }, 120);
+            pressTimer = setTimeout(trigger, 520);
+        });
+        wrap.addEventListener('pointermove', function (ev) {
+            if (!pressTimer) { return; }
+            if (Math.abs(ev.clientX - startX) > 12 ||
+                    Math.abs(ev.clientY - startY) > 12) {
+                clearPress();
+            }
+        });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (name) {
+            wrap.addEventListener(name, clearPress);
+        });
+        wrap.addEventListener('contextmenu', function (ev) {
+            ev.preventDefault();
+            clearPress();
+            trigger();
+        });
+        wrap.addEventListener('click', function (ev) {
+            if (Date.now() - lastTriggerAt < 700) {
+                ev.preventDefault();
+            }
+        });
+        wrap.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ' ||
+                    ev.key === 'ContextMenu' ||
+                    (ev.shiftKey && ev.key === 'F10')) {
+                ev.preventDefault();
+                trigger();
+            }
+        });
+    }
+
     // ---- 评论 / 云端互动 ----
     function goToProfileLogin() {
         cloudState.loginOpen = true;
@@ -5897,7 +6539,9 @@
     }
 
     function onDetailSheetKeydown(ev) {
-        if (!detailState.sheet.commentOpen && !detailState.sheet.moreOpen) {
+        var homeInterestOpen = homeInterestState.open;
+        if (!homeInterestOpen && !detailState.sheet.commentOpen &&
+                !detailState.sheet.moreOpen) {
             return;
         }
         if (!$('modal').classList.contains('hidden') || pickerState.overlay ||
@@ -5905,7 +6549,13 @@
             return;
         }
         if (ev.key === 'Escape') {
-            if (detailState.sheet.commentOpen) {
+            if (homeInterestOpen) {
+                if (homeInterestState.step === 'dislike') {
+                    showHomeInterestStep('main');
+                } else {
+                    closeHomeInterestSheet(true, false);
+                }
+            } else if (detailState.sheet.commentOpen) {
                 closeDetailCommentSheet(true, false);
             } else if (detailState.sheet.moreOpen) {
                 closeDetailMorePanel(true, false);
@@ -5914,8 +6564,10 @@
             return;
         }
         if (ev.key !== 'Tab') { return; }
-        var panel = $(detailState.sheet.commentOpen
-            ? 'detail-comment-panel' : 'detail-more-panel');
+        var panel = $(homeInterestOpen
+            ? 'home-interest-panel'
+            : (detailState.sheet.commentOpen
+                ? 'detail-comment-panel' : 'detail-more-panel'));
         if (!panel) { return; }
         var nodes = Array.prototype.filter.call(
             panel.querySelectorAll(
@@ -6307,6 +6959,20 @@
         delete feedState.suppressInterestToast[id];
         feedState.interest[id] = state;
         updateFeedInterestButtons(id, state);
+        Array.prototype.forEach.call(
+            document.querySelectorAll('.home-card[data-aid="' + id + '"]'),
+            function (card) {
+                card.classList.toggle('is-liked', state === 'like');
+            });
+        if (homeInterestState.open &&
+                String(homeInterestState.item &&
+                    homeInterestState.item.id) === id) {
+            if (state === 'dislike') {
+                closeHomeInterestSheet(false, true);
+            } else {
+                updateHomeInterestSheet();
+            }
+        }
         if (id === String(detailState.id)) {
             detailState.interest = state;
             updateDetailInterestButtons();
@@ -6336,11 +7002,82 @@
     // ------------------------------------------------------------------
     // 下载进度
     // ------------------------------------------------------------------
+    function flyDownloadBall(source) {
+        var target = document.querySelector(
+            '#tabbar .pt-tab[data-key="download"]') ||
+            document.querySelector('#tabbar .pt-search');
+        if (!source || !target || detailMotionReduced()) {
+            if (target && target.animate) {
+                target.animate([
+                    { transform: 'scale(1)' },
+                    { transform: 'scale(1.12)' },
+                    { transform: 'scale(1)' }
+                ], { duration: 260, easing: 'ease-out' });
+            }
+            return;
+        }
+        var sr = source.getBoundingClientRect();
+        var tr = target.getBoundingClientRect();
+        if (!sr.width || !tr.width) { return; }
+        var ball = document.createElement('span');
+        ball.className = 'download-flight-ball';
+        ball.setAttribute('aria-hidden', 'true');
+        var sx = sr.left + sr.width / 2 - 12;
+        var sy = sr.top + sr.height / 2 - 12;
+        var dx = tr.left + tr.width / 2 - (sr.left + sr.width / 2);
+        var dy = tr.top + tr.height / 2 - (sr.top + sr.height / 2);
+        ball.style.left = sx + 'px';
+        ball.style.top = sy + 'px';
+        document.body.appendChild(ball);
+        var lift = Math.max(42, Math.min(92, Math.abs(dx) * 0.16));
+        var animation = ball.animate([
+            { transform: 'translate3d(0,0,0) scale(.42)', opacity: 0 },
+            { transform: 'translate3d(' + (dx * .08) + 'px,' +
+                (-lift * .25) + 'px,0) scale(1.08)', opacity: 1, offset: .16 },
+            { transform: 'translate3d(' + (dx * .56) + 'px,' +
+                (-lift + dy * .24) + 'px,0) scale(1.3)', opacity: 1, offset: .56 },
+            { transform: 'translate3d(' + (dx * .9) + 'px,' +
+                (dy * .72) + 'px,0) scale(.72)', opacity: 1, offset: .84 },
+            { transform: 'translate3d(' + dx + 'px,' + dy +
+                'px,0) scale(.18)', opacity: 0 }
+        ], {
+            duration: detailMotionDuration('--motion-dock', 520),
+            easing: 'cubic-bezier(.22,.72,.2,1)',
+            fill: 'both'
+        });
+        animation.finished.then(function () {
+            ball.remove();
+            if (target.animate) {
+                target.animate([
+                    { transform: 'scale(1)', color: 'var(--color-muted)' },
+                    { transform: 'scale(1.18)', color: 'var(--color-primary)' },
+                    { transform: 'scale(1)', color: 'var(--color-primary)' }
+                ], { duration: 360, easing: 'ease-out' });
+            }
+        }).catch(function () { ball.remove(); });
+    }
+
+    function startDetailDownload(source) {
+        if (!detailState.id) { toast('请先查询本子详情'); return; }
+        if (downloadState.running) {
+            switchTab('download');
+            return;
+        }
+        if (window.JMPillDownload && window.JMPillDownload.begin) {
+            window.JMPillDownload.begin();
+        }
+        flyDownloadBall(source);
+        callNative({ action: 'download', ids: [detailState.id] });
+    }
+
     function setProgress(value, maximum) {
         maximum = Math.max(1, maximum || 1);
         var pct = Math.max(0, Math.min(100, Math.round(value * 100 / maximum)));
         if (window.JMDownloadRing && window.JMDownloadRing.progress) {
             window.JMDownloadRing.progress(pct);
+        }
+        if (window.JMPillDownload && window.JMPillDownload.progress) {
+            window.JMPillDownload.progress(pct);
         }
     }
 
@@ -6360,6 +7097,7 @@
     function onDownloadStarted(ev) {
         downloadState.total = ev.total || 0;
         downloadState.running = true;
+        downloadState.paused = false;
         downloadState.resumed = !!ev.resumed;
         downloadState.remaining = Math.max(0,
             Number(ev.remaining) || downloadState.total);
@@ -6367,6 +7105,9 @@
         setProgress(0, downloadState.total * 100);
         if (window.JMDownloadRing && window.JMDownloadRing.begin) {
             window.JMDownloadRing.begin();
+        }
+        if (window.JMPillDownload && window.JMPillDownload.begin) {
+            window.JMPillDownload.begin();
         }
         setStatus(downloadState.resumed ? '恢复下载' : '下载中', 'info');
         if (downloadState.resumed) {
@@ -6377,6 +7118,22 @@
             setDownloadResumeStatus('');
         }
         setActionsEnabled(false);
+    }
+
+    function onDownloadPaused() {
+        downloadState.paused = true;
+        setStatus('已暂停', 'warn');
+        if (window.JMPillDownload && window.JMPillDownload.pause) {
+            window.JMPillDownload.pause();
+        }
+    }
+
+    function onDownloadResumed() {
+        downloadState.paused = false;
+        setStatus('下载中', 'info');
+        if (window.JMPillDownload && window.JMPillDownload.resume) {
+            window.JMPillDownload.resume();
+        }
     }
 
     function onImgProgress(ev) {
@@ -6427,10 +7184,14 @@
 
     function onDownloadCancelling() {
         setStatus('取消中', 'warn');
+        if (window.JMPillDownload && window.JMPillDownload.cancelling) {
+            window.JMPillDownload.cancelling();
+        }
     }
 
     function onDownloadDone(ev) {
         downloadState.running = false;
+        downloadState.paused = false;
         downloadState.resumed = false;
         downloadState.remaining = 0;
         setDownloadResumeStatus('');
@@ -6453,6 +7214,9 @@
         var ringOkay = !ev.cancelled && (Number(ev.fail) || 0) === 0;
         if (window.JMDownloadRing && window.JMDownloadRing.finish) {
             window.JMDownloadRing.finish(ringOkay);
+        }
+        if (window.JMPillDownload && window.JMPillDownload.finish) {
+            window.JMPillDownload.finish(ringOkay, !!ev.cancelled);
         }
         (ev.errors || []).forEach(function (e) {
             log('本子 ' + e.id + ' 下载失败：' + e.message, 'ERROR');
@@ -6615,7 +7379,191 @@
         return d;
     }
 
+    function openLibraryItem(it) {
+        if (!it || !it.id || libraryState.manage ||
+                libraryState.openPending) {
+            return;
+        }
+        var id = String(it.id);
+        libraryState.openSeq = (libraryState.openSeq || 0) + 1;
+        libraryState.openPending = true;
+        libraryState.openId = id;
+        showLoading('正在打开…', {
+            cancelLabel: '取消打开',
+            cancelDelay: 450,
+            onCancel: cancelLibraryWait
+        });
+        callNative({
+            action: 'libraryView',
+            id: it.id,
+            seq: libraryState.openSeq
+        });
+    }
+
+    function syncLibraryActionSheet() {
+        var it = libraryState.actionItem;
+        if (!it) { return; }
+        var title = $('library-action-title');
+        var meta = $('library-action-meta');
+        var exportBtn = $('btn-library-action-export');
+        var grid = $('library-action-grid');
+        if (title) title.textContent = it.title || ('JM' + it.id);
+        if (meta) meta.textContent = libMetaText(it);
+        var canExport = !!(it.hasImages && it.primaryName);
+        if (exportBtn) exportBtn.classList.toggle('hidden', !canExport);
+        if (grid) grid.classList.toggle('is-single', !canExport);
+    }
+
+    function openLibraryActionSheet(it, trigger) {
+        if (!it || libraryState.manage) { return; }
+        var overlay = $('library-action-sheet');
+        if (!overlay) { return; }
+        if (libraryState.sheetOpen) {
+            closeLibraryActionSheet(true, false);
+        }
+        if (libraryState.sheetTimer) {
+            clearTimeout(libraryState.sheetTimer);
+            libraryState.sheetTimer = 0;
+        }
+        libraryState.actionItem = it;
+        libraryState.sheetOpen = true;
+        libraryState.sheetOpenedAt = Date.now();
+        libraryState.sheetReturnFocus = trigger || null;
+        syncLibraryActionSheet();
+        overlay.classList.remove('hidden');
+        overlay.setAttribute('aria-hidden', 'false');
+        requestAnimationFrame(function () {
+            if (libraryState.sheetOpen) { overlay.classList.add('is-open'); }
+        });
+        var close = $('btn-library-action-close');
+        if (close) {
+            setTimeout(function () {
+                if (!libraryState.sheetOpen) { return; }
+                try { close.focus({ preventScroll: true }); }
+                catch (e) { try { close.focus(); } catch (e2) {} }
+            }, 0);
+        }
+    }
+
+    function closeLibraryActionSheet(immediate, restoreFocus) {
+        var overlay = $('library-action-sheet');
+        if (!overlay || (!libraryState.sheetOpen &&
+                overlay.classList.contains('hidden'))) {
+            return;
+        }
+        libraryState.sheetOpen = false;
+        overlay.classList.remove('is-open');
+        overlay.setAttribute('aria-hidden', 'true');
+        if (libraryState.sheetTimer) {
+            clearTimeout(libraryState.sheetTimer);
+            libraryState.sheetTimer = 0;
+        }
+        var finish = function () {
+            libraryState.sheetTimer = 0;
+            if (libraryState.sheetOpen) { return; }
+            overlay.classList.add('hidden');
+            var returnFocus = libraryState.sheetReturnFocus;
+            libraryState.sheetReturnFocus = null;
+            libraryState.actionItem = null;
+            if (restoreFocus !== false && returnFocus &&
+                    returnFocus.isConnected && returnFocus.focus) {
+                try { returnFocus.focus({ preventScroll: true }); }
+                catch (e) { try { returnFocus.focus(); } catch (e2) {} }
+            }
+        };
+        if (immediate) {
+            finish();
+        } else {
+            libraryState.sheetTimer = setTimeout(finish, 260);
+        }
+    }
+
+    function bindLibraryCardPress(row, it) {
+        var pressTimer = 0;
+        var visualTimer = 0;
+        var startX = 0;
+        var startY = 0;
+        var lastLongPressAt = 0;
+        var clearPress = function () {
+            if (pressTimer) { clearTimeout(pressTimer); pressTimer = 0; }
+            if (visualTimer) { clearTimeout(visualTimer); visualTimer = 0; }
+            row.classList.remove('is-long-pressing');
+        };
+        var trigger = function () {
+            pressTimer = 0;
+            if (visualTimer) { clearTimeout(visualTimer); visualTimer = 0; }
+            row.classList.remove('is-long-pressing');
+            if (libraryState.manage || !row.isConnected ||
+                    libraryState.sheetOpen ||
+                    Date.now() - lastLongPressAt < 700) {
+                return;
+            }
+            lastLongPressAt = Date.now();
+            if (window.Android &&
+                    typeof window.Android.haptic === 'function') {
+                try { window.Android.haptic(); } catch (e) {}
+            }
+            openLibraryActionSheet(it, row);
+        };
+
+        row.addEventListener('pointerdown', function (ev) {
+            if (ev.button !== 0 || libraryState.manage) { return; }
+            clearPress();
+            startX = ev.clientX;
+            startY = ev.clientY;
+            visualTimer = setTimeout(function () {
+                visualTimer = 0;
+                if (!libraryState.sheetOpen && !libraryState.manage) {
+                    row.classList.add('is-long-pressing');
+                }
+            }, 120);
+            pressTimer = setTimeout(trigger, 520);
+        });
+        row.addEventListener('pointermove', function (ev) {
+            if (!pressTimer) { return; }
+            if (Math.abs(ev.clientX - startX) > 12 ||
+                    Math.abs(ev.clientY - startY) > 12) {
+                clearPress();
+            }
+        });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (name) {
+            row.addEventListener(name, clearPress);
+        });
+        row.addEventListener('contextmenu', function (ev) {
+            ev.preventDefault();
+            clearPress();
+            if (libraryState.manage) { return; }
+            trigger();
+        });
+        row.addEventListener('click', function (ev) {
+            if (libraryState.manage) {
+                toggleLibraryChecked(String(it.id), !libraryState.checked[it.id]);
+                return;
+            }
+            if (libraryState.sheetOpen ||
+                    Date.now() - lastLongPressAt < 700) {
+                ev.preventDefault();
+                return;
+            }
+            openLibraryItem(it);
+        });
+        row.addEventListener('keydown', function (ev) {
+            if (libraryState.manage) { return; }
+            if (ev.key === 'ContextMenu' ||
+                    (ev.shiftKey && ev.key === 'F10')) {
+                ev.preventDefault();
+                openLibraryActionSheet(it, row);
+                return;
+            }
+            if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                openLibraryItem(it);
+            }
+        });
+    }
+
     function onLibrary(ev) {
+        closeLibraryActionSheet(true, false);
         libraryState.items = ev.items || [];
         libraryState.items.forEach(function (it) {
             if (!it.coverUrl) {
@@ -6693,65 +7641,15 @@
             main.appendChild(meta);
             row.appendChild(main);
 
+            // 普通模式：整张本子卡片都可点击打开；管理模式：整行点击 = 勾选
             if (!libraryState.manage) {
-                var actions = document.createElement('div');
-                actions.className = 'lib-actions';
-
-                var viewBtn = document.createElement('button');
-                viewBtn.className = 'btn small soft';
-                viewBtn.textContent = it.hasImages ? '观看' : '打开';
-                viewBtn.addEventListener('click', function () {
-                    libraryState.openPending = true;
-                    libraryState.openId = String(it.id);
-                    showLoading('正在打开…', {
-                        cancelLabel: '取消打开',
-                        onCancel: cancelLibraryWait
-                    });
-                    callNative({ action: 'libraryView', id: it.id });
-                });
-
-                var openBtn = null;
-                if (it.hasImages && it.primaryName) {
-                    openBtn = document.createElement('button');
-                    openBtn.className = 'btn small ghost';
-                    openBtn.textContent = '导出文件';
-                    openBtn.addEventListener('click', function () {
-                        callNative({ action: 'libraryOpen', id: it.id });
-                    });
-                }
-
-                var delBtn = document.createElement('button');
-                delBtn.className = 'btn small danger';
-                delBtn.textContent = '删除';
-                delBtn.addEventListener('click', function () {
-                    askLibraryDelete(it);
-                });
-
-                actions.appendChild(viewBtn);
-                if (openBtn) { actions.appendChild(openBtn); }
-                actions.appendChild(delBtn);
-                row.appendChild(actions);
+                row.classList.add('lib-openable');
+                row.tabIndex = 0;
+                row.setAttribute('role', 'button');
+                row.setAttribute('aria-label',
+                    '打开 ' + (it.title || ('JM' + it.id)));
             }
-
-            // 普通模式：整行点击 = 观看；管理模式：整行点击 = 勾选
-            row.addEventListener('click', function (e) {
-                if (libraryState.manage) {
-                    toggleLibraryChecked(aid, !libraryState.checked[aid]);
-                    return;
-                }
-                if (e.target === row || e.target === main ||
-                    e.target === title || e.target === meta ||
-                    e.target === coverWrap || e.target === cover ||
-                    e.target === ph) {
-                    libraryState.openPending = true;
-                    libraryState.openId = String(it.id);
-                    showLoading('正在打开…', {
-                        cancelLabel: '取消打开',
-                        onCancel: cancelLibraryWait
-                    });
-                    callNative({ action: 'libraryView', id: it.id });
-                }
-            });
+            bindLibraryCardPress(row, it);
 
             box.appendChild(row);
         });
@@ -7360,10 +8258,21 @@
     }
 
     function cancelLibraryWait() {
+        var cancelledId = libraryState.openId;
+        var cancelledSeq = libraryState.openSeq;
         libraryState.openPending = false;
         libraryState.openId = '';
+        libraryState.openSeq = (libraryState.openSeq || 0) + 1;
+        if (window.Android &&
+                typeof window.Android.cancelLibraryRender === 'function') {
+            try {
+                window.Android.cancelLibraryRender(Number(cancelledSeq) || 0);
+            } catch (e) {}
+        }
+        hideLoading();
         setStatus('已取消', 'warn');
-        log('已取消打开本子', 'WARN');
+        log('已取消打开本子' +
+            (cancelledId ? '：' + cancelledId : ''), 'WARN');
         toast('已取消打开');
     }
 
@@ -7374,6 +8283,10 @@
         }
         if (libraryState.openId && ev && ev.id !== undefined &&
                 String(ev.id) !== String(libraryState.openId)) {
+            return;
+        }
+        if (ev && ev.seq !== undefined && Number(ev.seq) > 0 &&
+                Number(ev.seq) !== Number(libraryState.openSeq)) {
             return;
         }
         libraryState.openPending = false;
@@ -8113,10 +9026,11 @@
     });
 
     $('btn-detail-download').addEventListener('click', function () {
-        if (!detailState.id) { toast('请先查询本子详情'); return; }
+        startDetailDownload(this);
         closeDetailMorePanel(false, true);
-        switchTab('download');
-        callNative({ action: 'download', ids: [detailState.id] });
+    });
+    $('btn-detail-quick-download').addEventListener('click', function () {
+        startDetailDownload(this);
     });
 
     $('btn-detail-favorite').addEventListener(
@@ -8308,11 +9222,16 @@
     $('btn-detail-dislike').addEventListener('click', function () {
         var d = detailState.data || {};
         if (!detailState.id) { return; }
-        var next = detailState.interest === 'dislike' ? '' : 'dislike';
-        setInterest({
+        var item = {
             id: detailState.id, title: d.title || '',
-            tags: d.tags || [], authors: d.authors || []
-        }, next);
+            tags: d.tags || [], authors: d.authors || [],
+            coverUrl: d.coverUrl || ''
+        };
+        if (detailState.interest === 'dislike') {
+            setInterest(item, '');
+            return;
+        }
+        openHomeInterestSheet(item, this, 'dislike', 'detail');
     });
 
     $('btn-detail-comments').addEventListener('click', function () {
@@ -8340,6 +9259,40 @@
     $('btn-detail-more-close').addEventListener('click', function () {
         closeDetailMorePanel(true, false);
     });
+    $('btn-home-interest-like').addEventListener('click', function () {
+        chooseHomeInterest('like');
+    });
+    $('btn-home-interest-dislike').addEventListener('click', function () {
+        chooseHomeInterest('dislike');
+    });
+    $('btn-home-interest-dislike-back').addEventListener('click', function () {
+        showHomeInterestStep('main');
+    });
+    $('btn-home-interest-dislike-confirm').addEventListener('click', function () {
+        confirmHomeDislike();
+    });
+    $('home-interest-reasons').addEventListener('click', function (ev) {
+        var button = ev.target.closest &&
+            ev.target.closest('.home-interest-pick');
+        if (!button || !this.contains(button)) { return; }
+        button.setAttribute('aria-pressed',
+            button.getAttribute('aria-pressed') === 'true'
+                ? 'false' : 'true');
+    });
+    $('home-interest-tags').addEventListener('click', function (ev) {
+        var button = ev.target.closest &&
+            ev.target.closest('.home-interest-pick');
+        if (!button || !this.contains(button)) { return; }
+        button.setAttribute('aria-pressed',
+            button.getAttribute('aria-pressed') === 'true'
+                ? 'false' : 'true');
+    });
+    $('btn-home-interest-close').addEventListener('click', function () {
+        closeHomeInterestSheet(true, false);
+    });
+    $('btn-home-interest-cancel').addEventListener('click', function () {
+        closeHomeInterestSheet(true, false);
+    });
     Array.prototype.forEach.call(
         document.querySelectorAll('.detail-sheet-overlay'),
         function (overlay) {
@@ -8349,6 +9302,11 @@
                 }
                 if (overlay.id === 'detail-comment-sheet') {
                     closeDetailCommentSheet(true, false);
+                } else if (overlay.id === 'home-interest-sheet') {
+                    if (Date.now() - homeInterestState.openedAt < 650) {
+                        return;
+                    }
+                    closeHomeInterestSheet(true, false);
                 } else {
                     closeDetailMorePanel(true, false);
                 }
@@ -8636,12 +9594,36 @@
     $('detail-comment-input').addEventListener(
         'input', syncDetailCommentInputHeight);
 
+    $('avoid-tag-list').addEventListener('click', function (ev) {
+        var button = ev.target.closest &&
+            ev.target.closest('.preference-tag');
+        if (!button || !this.contains(button)) { return; }
+        var tag = button.dataset.avoidTag || '';
+        if (tag) {
+            callNative({ action: 'interestAvoidRemove', tag: tag });
+        }
+    });
+    $('btn-clear-avoid-tags').addEventListener('click', function () {
+        openConfirm(
+            '恢复全部已屏蔽标签？\n\n首页之后会重新纳入这些标签的推荐。',
+            '全部恢复',
+            function () {
+                callNative({ action: 'interestAvoidClear' });
+            }
+        );
+    });
+
     $('btn-save-cfg').addEventListener('click', function () {
         callNative({
             action: 'setConfig',
             config: {
                 export_mode: $('cfg-export').value,
                 image_suffix: $('cfg-suffix').value,
+                save_cover_file: $('cfg-save-cover').checked,
+                detail_cover_long_press:
+                    $('cfg-detail-cover-long-press').checked,
+                metadata_comicinfo: $('cfg-meta-comicinfo').checked,
+                metadata_calibre: $('cfg-meta-calibre').checked,
                 client_impl: $('cfg-client').value,
                 normalize_zh: $('cfg-zh').value,
                 retry_times: parseInt($('cfg-retry').value, 10) || 0,
@@ -8679,6 +9661,25 @@
     });
     $('btn-lib-favorites').addEventListener('click', function () {
         switchTab('favorites');
+    });
+    $('btn-library-action-close').addEventListener('click', function () {
+        closeLibraryActionSheet(false, true);
+    });
+    $('library-action-scrim').addEventListener('click', function () {
+        if (Date.now() - libraryState.sheetOpenedAt < 500) { return; }
+        closeLibraryActionSheet(false, true);
+    });
+    $('btn-library-action-export').addEventListener('click', function () {
+        var it = libraryState.actionItem;
+        closeLibraryActionSheet(true, false);
+        if (it) {
+            callNative({ action: 'libraryOpen', id: it.id });
+        }
+    });
+    $('btn-library-action-delete').addEventListener('click', function () {
+        var it = libraryState.actionItem;
+        closeLibraryActionSheet(true, false);
+        if (it) { askLibraryDelete(it); }
     });
     $('btn-lib-select-all').addEventListener('click', selectAllLibrary);
     $('btn-lib-delete-selected').addEventListener('click', deleteSelectedLibrary);
@@ -8879,6 +9880,7 @@ $('btn-home-refresh').addEventListener('click', function () {
         start: startPrimaryDownload,
         cancel: function () { callNative({ action: 'cancel' }); }
     };
+    bindDetailCoverLongPress();
 
     // ------------------------------------------------------------------
     // 启动
@@ -8913,6 +9915,8 @@ $('btn-home-refresh').addEventListener('click', function () {
     var items = [];
     var tabs = [];
     var row = null, lens = null, bar = null, search = null, toggle = null, q = null;
+    var progressLayer = null, cancelDownloadBtn = null;
+    var downloadIconTimer = 0, downloadResetTimer = 0;
     var W = 57.5, cur = 0, L = 0, R = 57.5, vl = 0, vr = 0, tl = 0, tr = 57.5;
     var kl = 300, kr = 300, raf = 0, last = 0;
     var searchOpen = false;
@@ -8992,6 +9996,85 @@ $('btn-home-refresh').addEventListener('click', function () {
             [{ scale: '1' }, { scale: '.82' }, { scale: '1.12' }, { scale: '1' }],
             { duration: duration || 460, easing: 'ease-out' }
         );
+    }
+
+    function setDownloadPercent(value) {
+        var pct = Math.max(0, Math.min(100, Number(value) || 0));
+        el.style.setProperty('--download-p', (pct / 100).toFixed(4));
+        el.style.setProperty('--download-fill', pct.toFixed(2) + '%');
+    }
+
+    function clearDownloadTimers() {
+        if (downloadIconTimer) {
+            clearTimeout(downloadIconTimer);
+            downloadIconTimer = 0;
+        }
+        if (downloadResetTimer) {
+            clearTimeout(downloadResetTimer);
+            downloadResetTimer = 0;
+        }
+    }
+
+    function beginDownloadVisual() {
+        clearDownloadTimers();
+        if (searchOpen) { setSearchMode(false, false); }
+        el.classList.remove('is-download-finishing', 'is-download-paused',
+            'is-download-cancelling');
+        el.classList.add('is-downloading');
+        el.removeAttribute('data-download-result');
+        setDownloadPercent(0);
+    }
+
+    function progressDownloadVisual(pct) {
+        if (!el.classList.contains('is-downloading')) {
+            beginDownloadVisual();
+        }
+        setDownloadPercent(pct);
+    }
+
+    function pauseDownloadVisual() {
+        if (!el.classList.contains('is-downloading')) { return; }
+        el.classList.remove('is-download-cancelling');
+        el.classList.add('is-download-paused');
+    }
+
+    function resumeDownloadVisual() {
+        el.classList.remove('is-download-paused', 'is-download-cancelling');
+    }
+
+    function cancelDownloadVisual() {
+        if (!el.classList.contains('is-downloading')) { return; }
+        el.classList.add('is-download-paused', 'is-download-cancelling');
+    }
+
+    function finishDownloadVisual(ok, cancelled) {
+        clearDownloadTimers();
+        el.classList.remove('is-downloading', 'is-download-paused',
+            'is-download-cancelling');
+        el.classList.add('is-download-finishing');
+        if (cancelled) {
+            el.removeAttribute('data-download-result');
+            if (toggle) { toggle.setAttribute('aria-label', '搜索'); }
+        } else {
+            el.setAttribute('data-download-result', ok ? 'done' : 'error');
+            if (toggle) {
+                toggle.setAttribute('aria-label', ok ? '下载完成' : '下载失败');
+            }
+        }
+        if (ok && !cancelled) { setDownloadPercent(100); }
+        downloadIconTimer = setTimeout(function () {
+            downloadIconTimer = 0;
+            el.removeAttribute('data-download-result');
+            if (toggle) {
+                toggle.setAttribute('aria-label',
+                    searchOpen ? '收起搜索' : '搜索');
+            }
+        }, 920);
+        downloadResetTimer = setTimeout(function () {
+            downloadResetTimer = 0;
+            el.classList.remove('is-download-finishing');
+            setDownloadPercent(0);
+        }, 1420);
     }
 
     function measure() {
@@ -9114,12 +10197,27 @@ $('btn-home-refresh').addEventListener('click', function () {
         halt();
         el.innerHTML = '';
         el.removeAttribute('data-search');
+        el.removeAttribute('data-download-result');
+        el.classList.remove('is-downloading', 'is-download-finishing',
+            'is-download-paused', 'is-download-cancelling');
+        setDownloadPercent(0);
         searchOpen = false;
         items = (nextItems || []).slice();
         tabs = [];
 
         var dock = document.createElement('div');
         dock.className = 'pt-dock';
+
+        progressLayer = document.createElement('span');
+        progressLayer.className = 'pt-download-progress';
+        progressLayer.setAttribute('aria-hidden', 'true');
+        cancelDownloadBtn = document.createElement('button');
+        cancelDownloadBtn.type = 'button';
+        cancelDownloadBtn.className = 'pt-download-cancel';
+        cancelDownloadBtn.setAttribute('aria-label', '取消下载');
+        cancelDownloadBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                '<path d="m6 6 12 12M18 6 6 18"/></svg>';
 
         bar = document.createElement('div');
         bar.className = 'pt-bar';
@@ -9156,8 +10254,24 @@ $('btn-home-refresh').addEventListener('click', function () {
         toggle.className = 'pt-search-toggle';
         toggle.setAttribute('aria-label', '搜索');
         toggle.setAttribute('aria-expanded', 'false');
-        toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-            '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>';
+        toggle.innerHTML =
+            '<span class="pt-action-icon pt-action-search">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<circle cx="11" cy="11" r="6.5"/>' +
+                    '<path d="m16 16 4 4"/></svg></span>' +
+            '<span class="pt-action-icon pt-action-download">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="M12 4v10.2M7.8 9.8 12 14l4.2-4.2"/>' +
+                    '<path d="M5 20h14"/></svg></span>' +
+            '<span class="pt-action-icon pt-action-pause">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="M9 6v12M15 6v12"/></svg></span>' +
+            '<span class="pt-action-icon pt-action-done">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="m5.5 12.5 4 4 9-9"/></svg></span>' +
+            '<span class="pt-action-icon pt-action-error">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="m6 6 12 12M18 6 6 18"/></svg></span>';
         q = document.createElement('input');
         q.type = 'search';
         q.className = 'pt-q';
@@ -9173,6 +10287,8 @@ $('btn-home-refresh').addEventListener('click', function () {
 
         dock.appendChild(bar);
         dock.appendChild(search);
+        el.appendChild(progressLayer);
+        el.appendChild(cancelDownloadBtn);
         el.appendChild(dock);
 
         var index = findIndex(activeName);
@@ -9203,6 +10319,34 @@ $('btn-home-refresh').addEventListener('click', function () {
         var target = ev.target;
         if (!target || !target.closest) { return; }
 
+        var cancelBtn = target.closest('.pt-download-cancel');
+        if (cancelBtn) {
+            cancelDownloadVisual();
+            if (window.JMDownloadCommand &&
+                    window.JMDownloadCommand.cancel) {
+                window.JMDownloadCommand.cancel();
+            }
+            return;
+        }
+        var searchTarget = target.closest('.pt-search') ||
+            target.closest('.pt-search-toggle');
+        if (searchTarget && el.classList.contains('is-downloading')) {
+            var paused = el.classList.contains('is-download-paused');
+            if (paused) {
+                resumeDownloadVisual();
+                if (window.JMDownloadCommand &&
+                        window.JMDownloadCommand.resume) {
+                    window.JMDownloadCommand.resume();
+                }
+            } else {
+                pauseDownloadVisual();
+                if (window.JMDownloadCommand &&
+                        window.JMDownloadCommand.pause) {
+                    window.JMDownloadCommand.pause();
+                }
+            }
+            return;
+        }
         var toggleBtn = target.closest('.pt-search-toggle');
         if (toggleBtn) {
             setSearchMode(!searchOpen, !searchOpen);
@@ -9261,6 +10405,14 @@ $('btn-home-refresh').addEventListener('click', function () {
         setActive: function (name, animate) {
             setActive(name, animate);
         }
+    };
+    window.JMPillDownload = {
+        begin: beginDownloadVisual,
+        progress: progressDownloadVisual,
+        pause: pauseDownloadVisual,
+        resume: resumeDownloadVisual,
+        cancelling: cancelDownloadVisual,
+        finish: finishDownloadVisual
     };
 
     render(bridge.items(), bridge.active());
@@ -9527,7 +10679,8 @@ $('btn-home-refresh').addEventListener('click', function () {
                 target: null,
                 metrics: null,
                 topEls: [],
-                bottomEls: []
+                bottomEls: [],
+                restoreHomePinned: false
             };
         }
         return page._jmChromeState;
@@ -9563,9 +10716,12 @@ $('btn-home-refresh').addEventListener('click', function () {
         var y = restY;
         if (page === homePage && page === activePage &&
                 !suspended && !prefersReducedMotion()) {
-            var target = stateFor(page).target;
-            if (target) {
-                y = Math.max(0, restY - target.scrollTop);
+            var chrome = stateFor(page);
+            var topDistance = chrome.metrics
+                ? Number(chrome.metrics.topDistance) || 0 : 0;
+            if (chrome.target && topDistance > 0) {
+                // 与页头使用同一个缓动 progress，避免刷新圆钮先于页头移动。
+                y = Math.max(0, restY - chrome.progress * topDistance);
             }
         }
         y = Math.round(y * 100) / 100;
@@ -9658,6 +10814,7 @@ $('btn-home-refresh').addEventListener('click', function () {
                 tabbar.style.removeProperty('transform');
             }
         }
+        updateHomeRefreshForPage(page);
         if (chromeTestMode) {
             page.setAttribute('data-jm-chrome-progress', progress.toFixed(3));
             page.setAttribute(
@@ -9755,6 +10912,7 @@ $('btn-home-refresh').addEventListener('click', function () {
             var st = stateFor(activePage);
             st.target = null;
             st.metrics = null;
+            st.restoreHomePinned = activePage === homePage;
             resetChrome(activePage);
             schedulePage(activePage);
         } else {
@@ -9860,6 +11018,15 @@ $('btn-home-refresh').addEventListener('click', function () {
                 st.dirAccum = 0;
                 st.target = primary.target;
                 if (isActive) { cancelChromeSmoothing(); }
+            }
+            if (page === homePage && st.restoreHomePinned) {
+                st.restoreHomePinned = false;
+                if (primary.target.scrollTop > 0) {
+                    st.progress = 1;
+                    st.targetProgress = 1;
+                    st.dir = 1;
+                    st.dirAccum = 0;
+                }
             }
             st.metrics = primary.target._jmScrollMetrics;
             st.lastTop = primary.target.scrollTop;
@@ -10030,6 +11197,9 @@ $('btn-home-refresh').addEventListener('click', function () {
         if (next === suspended) { return; }
         suspended = next;
         if (activePage) { resetChrome(activePage); }
+        if (!next && activePage === homePage) {
+            stateFor(activePage).restoreHomePinned = true;
+        }
         updateHomeRefreshForPage(activePage);
         scheduleAll();
     }
@@ -10106,6 +11276,9 @@ $('btn-home-refresh').addEventListener('click', function () {
         var onReduceChange = function () {
             if (activePage) {
                 resetChrome(activePage);
+                if (!prefersReducedMotion() && activePage === homePage) {
+                    stateFor(activePage).restoreHomePinned = true;
+                }
                 updateHomeRefreshForPage(activePage);
             }
             scheduleAll();

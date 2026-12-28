@@ -23,6 +23,7 @@ import android.provider.DocumentsContract
 import android.text.InputType
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -98,6 +99,9 @@ class MainActivity : AppCompatActivity() {
 
     // 下载根目录（书架阅读器用它把图片喂给 WebView；所有路径访问都以此为准）
     @Volatile private var downloadDir: File? = null
+    private val pdfRenderLock = Any()
+    private var pdfRenderGeneration = 0L
+    private val cancelledLibraryRenderSeqs = mutableSetOf<Int>()
 
     private class MigrationCopyStats {
         var files = 0
@@ -714,6 +718,20 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun isReady(): Boolean = trustedBridgePage && bridge != null
 
+        @JavascriptInterface
+        fun haptic() {
+            if (!trustedBridgePage) return
+            main.post {
+                webView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+
+        @JavascriptInterface
+        fun cancelLibraryRender(seq: Int) {
+            if (!trustedBridgePage) return
+            cancelPdfRender(seq)
+        }
+
         /** 当前安装包的版本名，启动日志 / 设置页用它区分不同修复包。 */
         @JavascriptInterface
         fun appVersion(): String {
@@ -1186,7 +1204,8 @@ class MainActivity : AppCompatActivity() {
                         ev.optString("path"),
                         ev.optString("title"),
                         ev.optString("id"),
-                        ev.optJSONObject("progress")
+                        ev.optJSONObject("progress"),
+                        ev.optInt("seq", 0)
                     )
                 }
             }
@@ -1297,15 +1316,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun beginPdfRender(requestSeq: Int): Long {
+        synchronized(pdfRenderLock) {
+            if (requestSeq > 0 && cancelledLibraryRenderSeqs.remove(requestSeq)) {
+                return -1L
+            }
+            pdfRenderGeneration += 1L
+            return pdfRenderGeneration
+        }
+    }
+
+    private fun cancelPdfRender(requestSeq: Int) {
+        synchronized(pdfRenderLock) {
+            if (requestSeq > 0) {
+                cancelledLibraryRenderSeqs.add(requestSeq)
+                while (cancelledLibraryRenderSeqs.size > 64) {
+                    val oldest = cancelledLibraryRenderSeqs.minOrNull() ?: break
+                    cancelledLibraryRenderSeqs.remove(oldest)
+                }
+            }
+            pdfRenderGeneration += 1L
+        }
+    }
+
+    private fun isPdfRenderCurrent(generation: Long): Boolean {
+        synchronized(pdfRenderLock) {
+            return pdfRenderGeneration == generation
+        }
+    }
+
     /**
      * 书架 PDF 内置阅读：用 Android PdfRenderer 把每页渲染成 PNG 放到
      * 下载目录 .pdfcache/，再通过 libraryImages 事件交给 WebView 画廊。
+     * 每次打开有独立 generation；取消后当前页结束即停止并用临时目录隔离半成品。
      */
     private fun renderPdfToImages(
         relPath: String,
         title: String,
         albumId: String = "",
-        progress: JSONObject? = null
+        progress: JSONObject? = null,
+        requestSeq: Int = 0
     ) {
         if (relPath.isNullOrEmpty()) return
         val root = downloadDir ?: return
@@ -1316,17 +1366,19 @@ class MainActivity : AppCompatActivity() {
         }
         if (!file.path.startsWith(root.path + File.separator) || !file.isFile) return
 
-        main.post {
-            Toast.makeText(this@MainActivity, "正在渲染 PDF…", Toast.LENGTH_SHORT).show()
-        }
+        val generation = beginPdfRender(requestSeq)
+        if (generation < 0L) return
+        val stableId = if (albumId.isNotEmpty()) albumId else file.nameWithoutExtension
 
         Thread {
+            var workDir: File? = null
             try {
                 val tag = Integer.toHexString(
                     (file.absolutePath + "|" + file.lastModified()).hashCode()
                 )
+                val cacheRoot = File(root, ".pdfcache")
                 val outDir = File(
-                    File(root, ".pdfcache"),
+                    cacheRoot,
                     file.nameWithoutExtension.take(20) + "_" + tag
                 )
 
@@ -1349,51 +1401,103 @@ class MainActivity : AppCompatActivity() {
                         File(outDir, "page-%04d.png".format(it))
                     }
                     if (pageCount > 0 && cached.all { it.isFile }) {
-                        // 第二次打开直接复用上次渲染的页面，秒开
                         cached.forEach { images.put(entry(it)) }
                     } else {
-                        if (outDir.exists()) {
-                            outDir.listFiles()?.forEach { it.delete() }
-                        }
-                        outDir.mkdirs()
+                        // 半成品不直接写最终目录；取消时只清理本次 staging。
+                        outDir.deleteRecursively()
+                        cacheRoot.mkdirs()
+                        val staging = File(
+                            cacheRoot,
+                            ".render-${tag}-${generation}"
+                        )
+                        staging.deleteRecursively()
+                        staging.mkdirs()
+                        workDir = staging
+
                         val scale = 1.5f
+                        var cancelled = false
                         for (i in 0 until pageCount) {
+                            if (!isPdfRenderCurrent(generation)) {
+                                cancelled = true
+                                break
+                            }
                             val page = renderer.openPage(i)
                             val w = maxOf(1, (page.width * scale).toInt())
                             val h = maxOf(1, (page.height * scale).toInt())
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val out = File(outDir, "page-%04d.png".format(i + 1))
-                            FileOutputStream(out).use {
-                                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            val bmp = Bitmap.createBitmap(
+                                w, h, Bitmap.Config.ARGB_8888
+                            )
+                            try {
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(
+                                    bmp,
+                                    null,
+                                    null,
+                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                                )
+                                if (!isPdfRenderCurrent(generation)) {
+                                    cancelled = true
+                                } else {
+                                    val out = File(
+                                        staging,
+                                        "page-%04d.png".format(i + 1)
+                                    )
+                                    FileOutputStream(out).use {
+                                        bmp.compress(
+                                            Bitmap.CompressFormat.PNG, 100, it
+                                        )
+                                    }
+                                }
+                            } finally {
+                                page.close()
+                                bmp.recycle()
                             }
-                            page.close()
-                            bmp.recycle()
-                            images.put(entry(out))
-                            // 每渲染一页推一次进度，前端转圈层显示 12/30
+                            if (cancelled ||
+                                !isPdfRenderCurrent(generation)) {
+                                cancelled = true
+                                break
+                            }
                             if (i % 2 == 0 || i == pageCount - 1) {
                                 postToJs(
                                     JSONObject()
                                         .put("kind", "pdfProgress")
+                                        .put("id", stableId)
+                                        .put("seq", requestSeq)
                                         .put("page", i + 1)
                                         .put("total", pageCount)
                                         .toString()
                                 )
                             }
                         }
+                        if (cancelled ||
+                            !isPdfRenderCurrent(generation)) {
+                            return@Thread
+                        }
+
+                        outDir.deleteRecursively()
+                        if (!staging.renameTo(outDir)) {
+                            outDir.mkdirs()
+                            staging.listFiles()?.forEach { src ->
+                                src.copyTo(
+                                    File(outDir, src.name), overwrite = true
+                                )
+                                src.delete()
+                            }
+                            staging.deleteRecursively()
+                        }
+                        workDir = null
+                        cached.forEach { images.put(entry(it)) }
                     }
                 } finally {
                     renderer.close()
                     pfd.close()
                 }
+
+                if (!isPdfRenderCurrent(generation)) return@Thread
                 val payload = JSONObject()
                     .put("kind", "libraryImages")
-                    .put(
-                        "id",
-                        if (albumId.isNotEmpty()) albumId
-                        else file.nameWithoutExtension
-                    )
+                    .put("id", stableId)
+                    .put("seq", requestSeq)
                     .put("title", title)
                     .put("display", "scroll")
                     .put("images", images)
@@ -1401,10 +1505,8 @@ class MainActivity : AppCompatActivity() {
                     payload.put("progress", progress)
                 }
                 postToJs(payload.toString())
-                main.post {
-                    Toast.makeText(this@MainActivity, "PDF 已打开", Toast.LENGTH_SHORT).show()
-                }
             } catch (t: Throwable) {
+                if (!isPdfRenderCurrent(generation)) return@Thread
                 Log.e(TAG, "renderPdf failed", t)
                 main.post {
                     Toast.makeText(
@@ -1418,9 +1520,15 @@ class MainActivity : AppCompatActivity() {
                         JSONObject()
                             .put("kind", "error")
                             .put("message", "PDF 渲染失败：${t.message}")
+                            .put("seq", requestSeq)
                             .toString()
                     )
                 } catch (ignore: Throwable) {
+                }
+            } finally {
+                try {
+                    workDir?.deleteRecursively()
+                } catch (_ignored: Throwable) {
                 }
             }
         }.start()

@@ -206,7 +206,7 @@ const mockBridge = `
                 return;
             }
         },
-        appVersion() { return '3.4.1'; },
+        appVersion() { return '4.1.0'; },
         isReady() { return true; },
         isAppLockEnabled() { return false; }
     };

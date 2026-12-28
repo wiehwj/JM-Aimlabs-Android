@@ -72,7 +72,7 @@ def _load_stub_requests():
 
 
 class AndroidDependencyCompatTest(unittest.TestCase):
-    def test_android_pins_jmcomic_2716_without_legacy_commonx(self):
+    def test_android_pins_jmcomic_2717_without_legacy_commonx(self):
         with open(BUILD_GRADLE, encoding='utf-8') as f:
             text = f.read()
         lock_path = os.path.join(
@@ -82,11 +82,11 @@ class AndroidDependencyCompatTest(unittest.TestCase):
             lock = f.read()
         self.assertIn('requirements-android-arm64-v8a.lock.txt',
                       text)
-        self.assertIn('jmcomic==2.7.16', lock)
+        self.assertIn('jmcomic==2.7.17', lock)
         self.assertNotIn('install "commonX"', text)
         self.assertNotIn('commonX', lock)
 
-    def test_stub_session_accepts_2716_curl_options(self):
+    def test_stub_session_accepts_2717_curl_options(self):
         stub = _load_stub_requests()
         session = stub['Session'](
             discard_cookies=True, impersonate='chrome', timeout=None)
@@ -106,13 +106,68 @@ class AndroidDependencyCompatTest(unittest.TestCase):
         self.assertEqual(response.kwargs.get('timeout'), 20)
         self.assertNotIn('impersonate', response.kwargs)
 
-    def test_2716_internal_postmans_select_curl_session_for_stub(self):
+    def test_2717_internal_postmans_select_curl_session_for_stub(self):
         with patch.object(
                 JmService, 'has_curl_cffi', return_value=False), \
                 patch.object(
                     JmService, 'uses_internal_postmans', return_value=True):
             self.assertEqual(
                 JmService.auto_postman_type(), 'curl_cffi_session')
+
+    def test_2717_metadata_feature_combines_with_folder_and_calibre(self):
+        class FeatureValue(object):
+            def __init__(self, name, kwargs=None):
+                self.name = name
+                self.kwargs = dict(kwargs or {})
+                self.children = []
+
+            def __call__(self, **kwargs):
+                return FeatureValue(self.name, kwargs)
+
+            def __add__(self, other):
+                result = FeatureValue('chain')
+                result.children = [self, other]
+                return result
+
+        class Feature(object):
+            export_metadata = FeatureValue('metadata')
+
+        service = JmService({'download_dir': os.path.join(ROOT, 'release')})
+        service.config['metadata_comicinfo'] = True
+        service.config['metadata_calibre'] = True
+        with patch.object(
+                JmService, 'import_first', return_value=Feature):
+            feature, label = service.resolve_export_feature(
+                'folder', delete_original=True)
+
+        self.assertEqual(feature.name, 'metadata')
+        self.assertEqual(
+            feature.kwargs.get('targets'), ['comicinfo', 'calibre'])
+        self.assertEqual(label, '元数据（ComicInfo + Calibre）')
+
+    def test_2717_cover_setting_reaches_download_option(self):
+        captured = {}
+
+        def create_option(option_dict):
+            captured.update(option_dict)
+            return object()
+
+        service = JmService({'download_dir': os.path.join(ROOT, 'release')})
+        service.config['save_cover_file'] = True
+        with patch.object(
+                JmService, 'ensure_api_domain_candidates'), \
+                patch.object(JmService, 'has_curl_cffi', return_value=True), \
+                patch.object(
+                    JmService, 'auto_postman_type',
+                    return_value='curl_cffi_session'), \
+                patch.object(
+                    JmService, 'import_first',
+                    side_effect=lambda names:
+                        create_option if 'create_option' in names else None), \
+                patch.object(JmService, '_apply_auth_to_option'):
+            service.make_option()
+
+        self.assertIs(captured['download']['cover'], True)
 
     def test_legacy_postmans_keep_fixed_requests_backend(self):
         with patch.object(
