@@ -288,12 +288,33 @@ class DownloadPauseCancelTests(unittest.TestCase):
             '_image_paths': [new_image, protected_image],
             '_downloader': downloader,
         }
+        cover_probe = {
+            'is_file': os.path.isfile(new_cover),
+            'is_link': os.path.islink(new_cover),
+            'in_initial': android_bridge._real_cache_path(new_cover) in initial,
+            'in_baseline': android_bridge._real_cache_path(new_cover) in baseline,
+            'relative': android_bridge._rel_to_download(new_cover),
+            'protected': android_bridge._cache_path_protected(
+                new_cover,
+                {android_bridge._real_cache_path(protected_dir)}),
+        }
+        remove_errors = []
+        real_remove = os.remove
+
+        def remove_with_probe(path):
+            try:
+                return real_remove(path)
+            except Exception as error:
+                remove_errors.append(
+                    (os.path.basename(path), type(error).__name__, str(error)))
+                raise
 
         with patch.object(
                 android_bridge, '_library_referenced_paths',
                 return_value={
                     android_bridge._real_cache_path(protected_dir),
-                }):
+                }), patch.object(
+                    android_bridge.os, 'remove', side_effect=remove_with_probe):
             removed = android_bridge._cleanup_cancelled_download_artifacts(
                 capture)
 
@@ -309,7 +330,8 @@ class DownloadPauseCancelTests(unittest.TestCase):
         ]
         self.assertEqual(
             removed, 4,
-            'removed=%r remaining=%r' % (removed, remaining))
+            'removed=%r remaining=%r cover=%r remove_errors=%r' % (
+                removed, remaining, cover_probe, remove_errors))
         self.assertFalse(os.path.exists(new_image))
         self.assertFalse(os.path.exists(new_cover))
         self.assertFalse(os.path.exists(new_metadata))
