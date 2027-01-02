@@ -101,11 +101,22 @@ class AndroidDownloadDirTest(unittest.TestCase):
             os.path.realpath(self.new_root),
         )
         entry = self.service.library.get('100')
-        self.assertEqual(entry['paths'], [new_image])
-        self.assertEqual(entry['image_dirs'], [new_image_dir])
+        self.assertEqual(
+            [os.path.normcase(os.path.realpath(path))
+             for path in entry['paths']],
+            [os.path.normcase(os.path.realpath(new_image))],
+        )
+        self.assertEqual(
+            [os.path.normcase(os.path.realpath(path))
+             for path in entry['image_dirs']],
+            [os.path.normcase(os.path.realpath(new_image_dir))],
+        )
         with open(android_bridge._config_path, 'r', encoding='utf-8') as handle:
             saved = json.load(handle)
-        self.assertEqual(saved['download_dir'], self.new_root)
+        self.assertEqual(
+            os.path.normcase(os.path.realpath(saved['download_dir'])),
+            os.path.normcase(os.path.realpath(self.new_root)),
+        )
         self.assertTrue(any(
             event.get('kind') == 'downloadDirChanged'
             and event.get('migrated') is True
