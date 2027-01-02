@@ -16,15 +16,19 @@ jm_ai_search —— 「AI 搜本子」的本地语义检索引擎。
 * 桌面端和 Android 端共用：JmService.ai_search_entries 与 GUI 都调用同一实现。
 """
 
+import concurrent.futures
 import re
 
-__all__ = ['ai_search', 'plan_queries', 'describe_plan', 'collect_entries']
+__all__ = [
+    'ai_search', 'plan_queries', 'describe_plan', 'collect_entries',
+    'album_snapshot',
+]
 
 # ----------------------------------------------------------------------
 # 兴趣词库：canonical（用于标签搜索） + 常见同义/相关说法
 # ----------------------------------------------------------------------
 _TERM_GROUPS = (
-    ('巨乳', ('巨乳', '爆乳', '大胸', '大奶', '丰满', '乳牛', '巨根')),
+    ('巨乳', ('巨乳', '爆乳', '大胸', '大奶', '丰满', '乳牛')),
     ('贫乳', ('贫乳', '平胸', '微乳', '飞机场', '小胸')),
     ('人妻', ('人妻', '已婚', '太太', '少妇', '人妻感')),
     ('熟女', ('熟女', '年上', '御姐', '大姐姐', '成熟女性')),
@@ -78,21 +82,31 @@ _TERM_GROUPS = (
 )
 
 # 语义冲突：用户明确要「纯爱」时，NTR / 寝取 / 牛头人 是反义标签。
-# 站内搜索支持「关键词 -排除词」语法（jmcomic 文档：全彩 -人妻），
-# 直接在查询层排除，比事后猜标签更快、更准。
+# 主站 API 对减号排除并不稳定，因此这里作为详情标签硬校验条件。
 _CONFLICT_GROUPS = {
     '纯爱': ('NTR',),
+    '巨乳': ('贫乳',),
+    '贫乳': ('巨乳',),
+    '长篇': ('短篇',),
+    '短篇': ('长篇',),
 }
-# 冲突组在查询里的实际用词（英文缩写 + 最常见中文说法）；
-# 同一组词既拼进站内查询的 `-词`，也用于标题/标签的二次过滤。
+# 冲突组在标题/标签校验中使用的实际用词。
 _CONFLICT_QUERY_TERMS = {
-    'NTR': ('NTR', '寝取', '牛头人'),
+    'NTR': ('NTR', '寝取', '寝取られ', '牛头人', 'netorare'),
+    '巨乳': ('巨乳', '爆乳'),
+    '贫乳': ('贫乳', '平胸', '微乳'),
+    '长篇': ('长篇', '连载'),
+    '短篇': ('短篇', '单话'),
 }
 
-# 搜索结果的标题可能命中，但标签才是内容的真实分类。对排名靠前的
-# 少量候选补查一次详情，拿到 tags 后再校验/过滤（参考 jmcomic-ai 的
-# --tags 过滤与 --enrich 思路）。上限 5 条，避免 AI 搜本子等太久。
-_ENRICH_LIMIT = 5
+# 搜索结果的标题可能命中，但标签才是内容的真实分类。固定补查前一批
+# 候选；不足的结果宁可少给，也不把相反标签混进推荐。
+_ENRICH_LIMIT = 18
+_QUERY_HEAD_LIMIT = 24
+_DETAIL_WORKERS = 6
+_NEGATION_RE = re.compile(
+    r'(不要|不想要|不想看|排除|拒绝|避开|不能有|去掉|别看|无)\s*$'
+)
 
 # 自然语言里的填充词：只删除多字短语，避免误伤「日本」「本人」等词
 _FILLER_RE = re.compile(
@@ -184,6 +198,44 @@ def _match_groups(text):
     return hits
 
 
+def _explicit_exclusions(text):
+    """识别「不要 NTR」「无牛头人」「排除寝取」这类显式负向需求。"""
+    haystack = _norm_text(text)
+    excluded = []
+    for canonical, variants in _TERM_GROUPS:
+        matched = False
+        for term in (canonical,) + variants:
+            needle = _norm_text(term).strip()
+            if not needle:
+                continue
+            start = 0
+            while True:
+                pos = haystack.find(needle, start)
+                if pos < 0:
+                    break
+                prefix = haystack[max(0, pos - 10):pos]
+                if _NEGATION_RE.search(prefix):
+                    matched = True
+                    break
+                start = pos + len(needle)
+            if matched:
+                break
+        if matched and canonical not in excluded:
+            excluded.append(canonical)
+    return excluded
+
+
+def _exclusion_terms(canonical):
+    """把排除 canonical 展开为查询与详情校验使用的词。"""
+    configured = _CONFLICT_QUERY_TERMS.get(canonical)
+    if configured:
+        return configured
+    for group_name, variants in _TERM_GROUPS:
+        if group_name == canonical:
+            return (group_name,) + variants
+    return (canonical,)
+
+
 def plan_queries(query, max_tag_queries=4):
     """把自然语言描述转成检索计划。
 
@@ -204,14 +256,29 @@ def plan_queries(query, max_tag_queries=4):
     """
     original = str(query or '').strip()
     cleaned = _clean_query(original)
+    explicit_exclude = _explicit_exclusions(original)
+    if explicit_exclude:
+        # 负向短语只作为约束，不能继续作为正向搜索词。
+        for canonical in explicit_exclude:
+            for _canonical, variants in _TERM_GROUPS:
+                if _canonical != canonical:
+                    continue
+                for term in (canonical,) + variants:
+                    cleaned = re.sub(
+                        r'(不要|不想要|不想看|排除|拒绝|避开|不能有|去掉|别看|无)'
+                        r'\s*' + re.escape(str(term)),
+                        ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     tokens = _tokenize(cleaned)
-    hits = [] if '+' in original else _match_groups(original)
+    hits = [] if '+' in original else _match_groups(cleaned)
+    if explicit_exclude:
+        hits = [h for h in hits if h[0] not in explicit_exclude]
     interests = [h[0] for h in hits]
 
     # 只排除用户没有主动要求的冲突标签：
     #   搜「纯爱」        → 追加 -NTR -寝取 -牛头人
     #   搜「纯爱NTR」     → NTR 本身就是兴趣词，不排除
-    exclude = []
+    exclude = list(explicit_exclude)
     for canonical in interests:
         for conflict in _CONFLICT_GROUPS.get(canonical, ()):
             if conflict not in interests and conflict not in exclude:
@@ -220,29 +287,19 @@ def plan_queries(query, max_tag_queries=4):
     # 这类可能出现在纯爱剧情里的词也误杀。
     exclude_variants = []
     for canonical in exclude:
-        for term in _CONFLICT_QUERY_TERMS.get(canonical, (canonical,)):
-            if term.lower() in cleaned.lower():
-                continue
+        for term in _exclusion_terms(canonical):
             if term not in exclude_variants:
                 exclude_variants.append(term)
-    exclude_query_terms = list(exclude_variants)
-
     queries = []
     seen = set()
 
     def _site_term(term):
-        """给站内查询追加排除词；已经写过的排除词不重复追加。"""
-        term = str(term or '').strip()
-        if not term or not exclude_query_terms:
-            return term
-        low = term.lower()
-        extra = [v for v in exclude_query_terms
-                 if ('-' + v.lower()) not in low
-                 and not re.search(r'(^|\s)' + re.escape(v.lower()) + r'($|\s)',
-                                   low)]
-        if not extra:
-            return term
-        return term + ' ' + ' '.join('-' + v for v in extra)
+        """站内查询保留正向词；冲突标签在详情核验后严格过滤。
+
+        主站 API 对 ``-词`` 的支持并不稳定，把负向词塞进主查询会污染召回。
+        因此这里只搜用户真正想要的内容，再由详情标签做硬过滤。
+        """
+        return str(term or '').strip()
 
     def _add(stype, term, weight, reason):
         term = str(term or '').strip()
@@ -298,6 +355,7 @@ def plan_queries(query, max_tag_queries=4):
         # 语义上被主动排除的冲突标签（如搜纯爱时排除 NTR）
         'exclude': exclude,
         'exclude_variants': exclude_variants,
+        'explicit_exclude': explicit_exclude,
         # 请求数量受控：移动端也能在可接受时间内完成
         'queries': queries[:6],
     }
@@ -306,13 +364,19 @@ def plan_queries(query, max_tag_queries=4):
 def describe_plan(plan):
     """生成给界面显示的一行说明。"""
     plan = plan or {}
+    if plan.get('summary'):
+        return str(plan['summary'])
     parts = []
     for item in plan.get('queries') or []:
         label = '标签' if item.get('stype') == 'tag' else '关键词'
         parts.append('{}:{}'.format(label, item.get('term')))
     if not parts:
         return ''
-    return 'AI 联想 → ' + ' / '.join(parts)
+    text = 'AI 联想 → ' + ' / '.join(parts)
+    excludes = [str(x) for x in (plan.get('exclude') or []) if str(x).strip()]
+    if excludes:
+        text += ' · 排除:' + ' / '.join(excludes)
+    return text
 
 
 def _entry_from_item(item):
@@ -402,8 +466,28 @@ def _interest_variants(interests):
     return [_norm_text(v).strip() for v in out if str(v).strip()]
 
 
-def _album_tags(client, album_id):
-    """用客户端补查本子详情，返回标签文本列表；不支持/失败返回 None。"""
+def _interest_groups(interests):
+    """返回每个正向兴趣及其同义词，供逐项做详情核验。"""
+    wanted = set(interests or [])
+    groups = []
+    for canonical, variants in _TERM_GROUPS:
+        if canonical not in wanted:
+            continue
+        values = []
+        for value in (canonical,) + variants:
+            norm = _norm_text(value).strip()
+            if norm and norm not in values:
+                values.append(norm)
+        groups.append((canonical, values))
+    return groups
+
+
+def album_snapshot(client, album_id):
+    """用客户端补查详情，返回 ``{'title','tags','description'}``。
+
+    不支持或请求失败时返回 ``None``；详情存在但没有标签时返回空列表。
+    这是本地语义检索与模型 Agent 共用的只读工具。
+    """
     fn = None
     for name in ('get_album_detail', 'album_detail', 'get_album',
                  'query_album', 'get_album_detail_by_id'):
@@ -422,8 +506,11 @@ def _album_tags(client, album_id):
     if album is None:
         return None
     if isinstance(album, dict):
+        title = album.get('title') or album.get('name') or ''
         tags = album.get('tags') or album.get('tag_list')
+        description = album.get('description') or album.get('desc') or ''
     else:
+        title = getattr(album, 'title', None) or getattr(album, 'name', None)
         tags = getattr(album, 'tags', None)
         if tags is None:
             tags = getattr(album, 'tag_list', None)
@@ -432,51 +519,105 @@ def _album_tags(client, album_id):
                 tags = tags()
             except Exception:
                 tags = None
+        description = (getattr(album, 'description', None) or
+                       getattr(album, 'desc', None) or '')
     if not tags:
-        return []
+        tags = []
     if not isinstance(tags, (list, tuple)):
         tags = [tags]
-    return [t for t in (_tag_text(x) for x in tags) if t]
+    return {
+        'title': str(title or '').strip(),
+        'tags': [t for t in (_tag_text(x) for x in tags) if t],
+        'description': str(description or '').strip(),
+    }
+
+
+def _album_tags(client, album_id):
+    snapshot = album_snapshot(client, album_id)
+    return None if snapshot is None else snapshot.get('tags') or []
+
+
+def _detail_snapshots(client, ids):
+    """并行补查少量详情，避免逐本等待拖慢移动端。"""
+    unique = []
+    for album_id in ids or []:
+        value = str(album_id or '').strip()
+        if value and value not in unique:
+            unique.append(value)
+    if not unique:
+        return []
+    workers = max(1, min(_DETAIL_WORKERS, len(unique)))
+    with concurrent.futures.ThreadPoolExecutor(
+            max_workers=workers) as pool:
+        futures = [pool.submit(album_snapshot, client, album_id)
+                   for album_id in unique]
+        out = []
+        for album_id, future in zip(unique, futures):
+            try:
+                snapshot = future.result()
+            except Exception:
+                snapshot = None
+            out.append((album_id, snapshot))
+        return out
 
 
 def _enrich_top_candidates(client, ranked, plan, interests, exclude_variants):
-    """给排名靠前的候选补查标签，并按兴趣/冲突标签加权或剔除。"""
-    variants = _interest_variants(interests)
+    """补查详情并按正向/冲突标签做严格筛选。"""
+    groups = _interest_groups(interests)
     conflicts = [_norm_text(v).strip()
                  for v in (exclude_variants or []) if str(v).strip()]
-    if not variants and not conflicts:
+    if not groups and not conflicts:
         return False
+
+    head = ranked[:_ENRICH_LIMIT]
+    snapshots = dict(_detail_snapshots(
+        client, [item.get('id') for item in head]))
     fetched = 0
     changed = False
-    for item in ranked[:16]:
-        if fetched >= _ENRICH_LIMIT:
-            break
-        tags = item.get('tags') or []
-        tag_sourced = 'tag' in (item.get('_stypes') or [])
-        # 标签搜索已经确认过兴趣标签，不必再为它发详情请求；
-        # 只有「站内标题命中、又没有标签」的候选才需要补查。
-        if not tags and not tag_sourced:
-            new_tags = _album_tags(client, item.get('id'))
-            if new_tags is None:
-                continue
-            fetched += 1
-            tags = new_tags
+    rejected = 0
+    for item in head:
+        item['_strict_checked'] = True
+        snapshot = snapshots.get(str(item.get('id')))
+        if snapshot is None:
+            item['_excluded'] = True
+            rejected += 1
+            continue
+        fetched += 1
+        tags = snapshot.get('tags') or []
+        if snapshot.get('title') and not item.get('title'):
+            item['title'] = snapshot['title']
+        if tags != (item.get('tags') or []):
             item['tags'] = tags
             changed = True
         tag_text = _norm_text(' '.join(str(t) for t in tags))
-        title_text = _norm_text(item.get('title'))
-        if conflicts and any(v in tag_text or v in title_text
-                             for v in conflicts):
+        title_text = _norm_text(' '.join([
+            str(item.get('title') or ''),
+            str(snapshot.get('title') or ''),
+        ]))
+        searchable = title_text + ' ' + tag_text
+        if conflicts and any(v in searchable for v in conflicts):
             item['_excluded'] = True
+            item['_reject_reason'] = 'conflict'
+            rejected += 1
             continue
-        if variants:
-            if tag_sourced or any(v in tag_text for v in variants):
-                item['_score'] += 0.8
+        matched = []
+        for canonical, variants in groups:
+            if any(v in searchable for v in variants):
+                matched.append(canonical)
+        if groups and not matched:
+            item['_excluded'] = True
+            item['_reject_reason'] = 'missing_interest'
+            rejected += 1
+            continue
+        if matched:
+            item['_score'] += 0.9 * len(matched)
+            item['_matched_interests'] = matched
+            if any(v in tag_text
+                   for _canonical, values in groups for v in values):
                 item['_tag_verified'] = True
-            else:
-                # 只是标题命中、标签不支持这个兴趣：保留但降到后面
-                item['_score'] -= 0.4
     plan['enriched_count'] = fetched
+    plan['rejected_count'] = rejected
+    plan['strict_checked'] = len(head)
     return changed
 
 
@@ -508,7 +649,7 @@ def ai_search(client, query, page=1, max_tag_queries=4):
         except Exception:
             pass
         weight = float(spec.get('weight') or 1.0)
-        for rank, entry in enumerate(entries):
+        for rank, entry in enumerate(entries[:_QUERY_HEAD_LIMIT]):
             aid = entry['id']
             item = merged.get(aid)
             if item is None:
@@ -530,8 +671,7 @@ def ai_search(client, query, page=1, max_tag_queries=4):
             if not item.get('tags') and entry.get('tags'):
                 item['tags'] = entry['tags']
 
-    # 冲突标签二次过滤：站内查询已经用 `-NTR` 排除了大部分，
-    # 这里再按标题/标签兜底（例如标题里同时写「纯爱NTR」的作品）。
+    # 冲突标签先从搜索摘要中剔除；后续再用详情标签二次确认。
     exclude_variants = [_norm_text(v).strip()
                         for v in (plan.get('exclude_variants') or []) if str(v).strip()]
     excluded_count = 0
@@ -567,16 +707,24 @@ def ai_search(client, query, page=1, max_tag_queries=4):
     ranked = sorted(merged.values(),
                     key=lambda e: (-e.get('_score', 0.0), e.get('_order', 0)))
 
-    # 标题命中 ≠ 标签匹配：对靠前的少量候选补查详情标签，
-    # 命中兴趣标签的加权，命中冲突标签的直接剔除。
+    # 标题命中 ≠ 标签匹配：对头部候选并行补查详情，只保留有正向
+    # 证据且不包含冲突标签的作品；未核验的候选不直接推荐。
     if ranked and (plan.get('interests') or exclude_variants):
         try:
             _enrich_top_candidates(
                 client, ranked, plan,
                 plan.get('interests') or [], exclude_variants)
-        except Exception:
+        except Exception as exc:
             plan['enriched_count'] = 0
+            plan['errors'].append('详情核验失败：{}'.format(exc))
+            ranked = []
         dropped = [e for e in ranked if e.get('_excluded')]
+        unchecked = [e for e in ranked if not e.get('_strict_checked')]
+        plan['unverified_omitted'] = len(unchecked)
+        if unchecked:
+            plan['excluded_count'] = (
+                plan.get('excluded_count', 0) + len(unchecked))
+            ranked = [e for e in ranked if e.get('_strict_checked')]
         if dropped:
             plan['excluded_count'] = plan.get('excluded_count', 0) + len(dropped)
             ranked = [e for e in ranked if not e.get('_excluded')]

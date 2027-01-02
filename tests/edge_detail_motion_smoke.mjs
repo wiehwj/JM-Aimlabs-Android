@@ -206,7 +206,7 @@ const mockBridge = `
                 return;
             }
         },
-        appVersion() { return '4.1.0'; },
+        appVersion() { return '4.2.0'; },
         isReady() { return true; },
         isAppLockEnabled() { return false; }
     };
@@ -887,7 +887,13 @@ try {
             "document.getElementById('btn-detail-favorite').classList.contains('fav-active') && " +
             "document.getElementById('btn-detail-favorite').getAttribute('aria-pressed') === 'true'"),
         'reduced favorite state');
-    await sleep(180);
+    await waitFor(
+        () => cdp.evaluate(
+            "getComputedStyle(document.getElementById('btn-detail-favorite'))" +
+            ".backgroundColor === 'rgb(216, 177, 111)'"),
+        'reduced favorite selected fill',
+        3000,
+    );
     assert.equal(rgb(await cdp.evaluate(
         "getComputedStyle(document.getElementById('btn-detail-favorite')).backgroundColor")),
     'rgb(216,177,111)', 'reduced-motion favorite keeps the yellow selected fill');

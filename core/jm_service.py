@@ -138,12 +138,13 @@ except ImportError:                                       # 仓库根目录运�
         JmUserData = None
 
 try:                                                      # Android / APK
-    from jm_auth import JmAuthManager
+    from jm_auth import JmAuthManager, JmSecretVault
 except ImportError:                                       # 仓库根目录运行
     try:
-        from core.jm_auth import JmAuthManager
+        from core.jm_auth import JmAuthManager, JmSecretVault
     except ImportError:
         JmAuthManager = None
+        JmSecretVault = None
 
 try:                                                      # Android / APK
     from jm_ai_search import ai_search as _ai_search_impl
@@ -152,6 +153,24 @@ except ImportError:                                       # 仓库根目录运�
         from core.jm_ai_search import ai_search as _ai_search_impl
     except ImportError:
         _ai_search_impl = None
+
+try:                                                      # Android / APK
+    from jm_ai_agent import (
+        agent_search as _ai_agent_impl,
+        list_models as _ai_models_impl,
+        recommend_model as _ai_recommend_model,
+    )
+except ImportError:                                       # 仓库根目录运行
+    try:
+        from core.jm_ai_agent import (
+            agent_search as _ai_agent_impl,
+            list_models as _ai_models_impl,
+            recommend_model as _ai_recommend_model,
+        )
+    except ImportError:
+        _ai_agent_impl = None
+        _ai_models_impl = None
+        _ai_recommend_model = None
 
 __all__ = ['JmService', 'DEFAULT_CONFIG', 'build_default_config']
 
@@ -174,7 +193,15 @@ DEFAULT_CONFIG = {
     'reader_mode': 'both',          # both / swipe / tap
     'long_scroll': True,            # 长图/PDF 上下滚动阅读；False 时退回切页
     'split_long': True,             # 旧版兼容：long_scroll=False 时切分长图
+    'reader_layout': 'single',      # single / dual
+    'reader_rtl': False,            # True 时按从右到左显示
+    'reader_brightness': -1.0,      # -1 跟随系统；0.05..1.0 覆盖窗口亮度
+    'reader_orientation': 'auto',   # auto / portrait / landscape
+    'reader_volume_keys': True,     # 音量上=上一页，音量下=下一页
     'detail_cover_long_press': True,  # 详情页长按封面单独下载
+    # 本子之神 Agent：OpenAI Chat Completions 兼容接口；Key 存安全库
+    'oracle_api_base': 'https://api.openai.com/v1',
+    'oracle_api_model': 'gpt-4.1-mini',
     # 导出 PDF/ZIP/长图后自动删除图片文件夹，只保留导出文件
     'delete_images_after_export': True,
 }
@@ -375,7 +402,8 @@ class JmService(object):
     """jmcomic 业务门面。线程安全（内部只在调用线程上跑，不做共享可变状态）。"""
 
     def __init__(self, config=None, on_log=None, on_event=None,
-                 library_path=None, userdata_path=None, session_path=None):
+                 library_path=None, userdata_path=None, session_path=None,
+                 agent_secret_path=None):
         """
         :param config:       配置字典，缺失项用 DEFAULT_CONFIG 补齐
         :param on_log:       on_log(message, level)  —— level ∈ INFO/SUCCESS/WARN/ERROR
@@ -383,10 +411,13 @@ class JmService(object):
         :param library_path: 书架 JSON 路径；为 None 时不记录书架
         :param userdata_path: 收藏 / 阅读进度 JSON 路径；为 None 时不可用
         :param session_path: 账号登录会话安全存储路径；为 None 时不启用账号会话
+        :param agent_secret_path: 本子之神模型 API Key 的安全存储路径
         """
         cfg = dict(DEFAULT_CONFIG)
+        fallback_agent_key = ''
         if config:
             cfg.update({k: v for k, v in config.items() if v is not None or k == 'normalize_zh'})
+            fallback_agent_key = str(cfg.pop('oracle_api_key', '') or '').strip()
         self.config = cfg
         self._on_log = on_log
         self._on_event = on_event
@@ -417,6 +448,14 @@ class JmService(object):
                 self.auth = JmAuthManager(session_path)
             except Exception:
                 self.auth = None
+        self.agent_secret_path = agent_secret_path
+        self.agent_secrets = None
+        self._agent_api_key_fallback = fallback_agent_key
+        if agent_secret_path and JmSecretVault is not None:
+            try:
+                self.agent_secrets = JmSecretVault(agent_secret_path)
+            except Exception:
+                self.agent_secrets = None
 
     # ------------------------------------------------------------------
     # 内部小工具
@@ -434,6 +473,77 @@ class JmService(object):
                 self._on_event(kind, payload)
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------
+    # 本子之神 Agent 密钥（不进入普通配置 JSON / 事件）
+    # ------------------------------------------------------------------
+    def _oracle_api_key(self):
+        if self.agent_secrets is not None:
+            try:
+                value = str(self.agent_secrets.load() or '').strip()
+                if value:
+                    return value
+            except Exception:
+                pass
+        return str(self._agent_api_key_fallback or '').strip()
+
+    def set_oracle_api_key(self, value):
+        key = str(value or '').strip()
+        if not key:
+            return self.clear_oracle_api_key()
+        if self.agent_secrets is not None:
+            if not self.agent_secrets.save(key):
+                raise RuntimeError('API Key 安全存储失败')
+        else:
+            self._agent_api_key_fallback = key
+        return True
+
+    def clear_oracle_api_key(self):
+        self._agent_api_key_fallback = ''
+        if self.agent_secrets is not None:
+            self.agent_secrets.clear()
+        return True
+
+    def oracle_agent_status(self):
+        key = self._oracle_api_key()
+        storage = {}
+        if self.agent_secrets is not None:
+            try:
+                storage = self.agent_secrets.status()
+            except Exception:
+                storage = {}
+        return {
+            'configured': bool(
+                key and
+                str(self.config.get('oracle_api_base') or '').strip() and
+                str(self.config.get('oracle_api_model') or '').strip()),
+            'keyStored': bool(key),
+            'secureStorage': bool(storage.get('secureStorage')),
+            'storageBackend': str(storage.get('storageBackend') or 'memory'),
+        }
+
+    def detect_oracle_models(self, api_base='', api_key=''):
+        """读取兼容接口的模型列表，并推荐与当前输入匹配的模型。"""
+        if _ai_models_impl is None:
+            raise RuntimeError('模型识别模块不可用')
+        base = str(
+            api_base or self.config.get('oracle_api_base') or '').strip()
+        key = str(api_key or self._oracle_api_key() or '').strip()
+        if not base:
+            raise ValueError('请先填写 API 地址')
+        if not key:
+            raise ValueError('请先填写 API Key')
+        models = _ai_models_impl(base, key)
+        current = str(self.config.get('oracle_api_model') or '').strip()
+        recommended = (
+            _ai_recommend_model(models, current=current)
+            if _ai_recommend_model is not None else (models[0] if models else '')
+        )
+        return {
+            'models': models,
+            'recommended': recommended,
+            'count': len(models),
+        }
 
     # ------------------------------------------------------------------
     # 依赖探测 / 导入
@@ -1491,13 +1601,22 @@ class JmService(object):
                 remember=self.auth.remember, save_password=True)
 
         client = self._auth_client()
-        profile_fn = getattr(client, 'get_user_profile', None)
-        if not callable(profile_fn):
+        # 没有保存密码时不能只访问公开资料接口：部分 API 的旧 JWT 会让
+        # /favorite 判定过期，而 /useredit 仍能返回资料。用收藏列表做
+        # 只读校验，才能真实反映云收藏等受保护功能是否可用。
+        favorite_validator = getattr(client, 'favorite_folder', None)
+        validate_fn = favorite_validator
+        if not callable(validate_fn):
+            validate_fn = getattr(client, 'get_user_profile', None)
+        if not callable(validate_fn):
             status = self.auth.mark_verified()
             self._log("已重新应用登录会话（当前客户端不支持资料校验）", 'INFO')
             return status
         try:
-            profile_fn()
+            if callable(favorite_validator):
+                favorite_validator(page=1, order_by='mr', folder_id='0')
+            else:
+                validate_fn()
         except Exception as e:
             message = str(e) or e.__class__.__name__
             raise RuntimeError("会话已失效，请重新登录：{}".format(
@@ -1701,7 +1820,21 @@ class JmService(object):
             raise ValueError("不支持的收藏排序")
         client, _status = self._cloud_client()
         fn = self._cloud_callable(client, 'favorite_folder')
-        page_obj = fn(page=page, order_by=order_by, folder_id=folder_id)
+        try:
+            page_obj = fn(page=page, order_by=order_by, folder_id=folder_id)
+        except Exception as e:
+            if e.__class__.__name__ != 'AuthExpiredException':
+                raise
+            # 2.7.17 的移动端 /favorite 会把仍可用的会话判成 auth_fail。
+            # 登录 Cookie 仍可访问网页端受保护列表，自动用同一会话只读回退。
+            self._log(
+                "移动端收藏接口判定会话过期，改用网页端只读收藏列表",
+                'WARN')
+            fallback = self.build_client_exact('html')
+            fallback_fn = self._cloud_callable(
+                fallback, 'favorite_folder')
+            page_obj = fallback_fn(
+                page=page, order_by=order_by, folder_id=folder_id)
         payload = self._cloud_page_payload(page_obj, page)
         payload['folderId'] = folder_id
         payload['folders'] = self._cloud_folders(page_obj)
@@ -2728,6 +2861,12 @@ class JmService(object):
         if not query:
             raise ValueError("请输入想看的类型描述")
 
+        api_base = str(self.config.get('oracle_api_base') or '').strip()
+        api_model = str(self.config.get('oracle_api_model') or '').strip()
+        api_key = self._oracle_api_key()
+        agent_configured = bool(
+            _ai_agent_impl is not None and api_base and api_model and api_key)
+        agent_error = ''
         primary = self._normalize_client_impl(self.config.get('client_impl'))
         attempts = [primary, 'html' if primary == 'api' else 'api']
         plan = None
@@ -2737,8 +2876,24 @@ class JmService(object):
         for impl in attempts:
             try:
                 client = self.build_client(impl)
+                if agent_configured:
+                    try:
+                        items, total, page_count, plan = _ai_agent_impl(
+                            client, query, page=page,
+                            api_base=api_base, model=api_model, api_key=api_key)
+                        if items:
+                            return items, total, page_count, plan
+                    except Exception as e:
+                        message = str(e).replace(api_key, '***')
+                        agent_error = (
+                            '模型 Agent 调用失败，已改用本地严格检索：' + message)
                 items, total, page_count, plan = _ai_search_impl(
                     client, query, page=page)
+                if isinstance(plan, dict):
+                    plan['mode'] = 'local'
+                    plan['agent_configured'] = agent_configured
+                    if agent_error:
+                        plan['agent_error'] = agent_error
                 if items:
                     return items, total, page_count, plan
                 # 所有查询都成功但确实没结果：这是真的搜不到，不需要换客户端
@@ -2749,6 +2904,10 @@ class JmService(object):
                 continue
 
         fallback_plan = plan if isinstance(plan, dict) else {}
+        fallback_plan['mode'] = fallback_plan.get('mode') or 'fallback'
+        fallback_plan['agent_configured'] = agent_configured
+        if agent_error:
+            fallback_plan['agent_error'] = agent_error
         errors = fallback_plan.setdefault('errors', [])
         if last_err is not None:
             errors.append(str(last_err))

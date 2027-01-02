@@ -216,6 +216,38 @@ def _default_store(path):
     return _RestrictedFileStore(path)
 
 
+class JmSecretVault(object):
+    """保存单个本机密钥（例如模型 API Key），不进入普通 JSON 设置。"""
+
+    def __init__(self, path, store=None):
+        self.path = path
+        self._lock = threading.RLock()
+        self._store = store if store is not None else _default_store(path)
+
+    def load(self):
+        with self._lock:
+            return self._store.load() or ''
+
+    def save(self, value):
+        text = str(value or '').strip()
+        if not text:
+            return self.clear()
+        with self._lock:
+            return bool(self._store.save(text))
+
+    def clear(self):
+        with self._lock:
+            self._store.clear()
+            return True
+
+    def status(self):
+        with self._lock:
+            return {
+                'secureStorage': bool(getattr(self._store, 'secure', False)),
+                'storageBackend': getattr(self._store, 'name', 'file'),
+            }
+
+
 class JmAuthManager(object):
     """线程安全地维护账号会话，并通过安全存储持久化。"""
 

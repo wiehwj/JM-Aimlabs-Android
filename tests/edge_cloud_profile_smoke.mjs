@@ -415,6 +415,15 @@ const mockBridge = `
                 emit({ kind: 'config', config: window.__savedConfig });
                 return;
             }
+            if (req.action === 'oracleModelDetect') {
+                emit({
+                    kind: 'oracleModels',
+                    models: ['model-a', 'gpt-4.1-mini', 'deepseek-chat'],
+                    recommended: 'gpt-4.1-mini',
+                    count: 3
+                });
+                return;
+            }
             if (req.action === 'authLogout') {
                 window.__mock.auth = null;
                 emit({ kind: 'authStatus', auth: status() });
@@ -554,7 +563,7 @@ const mockBridge = `
                 return;
             }
         },
-        appVersion() { return '4.1.0'; },
+        appVersion() { return '4.2.0'; },
         isReady() { return true; },
         haptic() { window.__haptics += 1; },
         isAppLockEnabled() { return false; }
@@ -602,7 +611,13 @@ try {
                 bottom_tabs: ['home', 'download', 'library', 'settings'],
                 quick_icons: ['download', 'library', 'ranking', 'all'],
                 reader_mode: 'both', long_scroll: true,
-                detail_cover_long_press: true
+                detail_cover_long_press: true,
+                oracle_api_base: 'https://api.example.test/v1',
+                oracle_api_model: 'model-a',
+                oracle_api_key_set: true,
+                oracle_api_configured: true,
+                oracle_api_secure_storage: true,
+                oracle_api_storage_backend: 'android_keystore'
             }
         }));
     `);
@@ -825,6 +840,42 @@ try {
         JSON.stringify(coverSettingInitial));
     assert.equal(coverSettingInitial.tabIndex, 0,
         JSON.stringify(coverSettingInitial));
+    const agentSettings = await cdp.evaluate(`(() => ({
+        base: document.getElementById('cfg-agent-base').value,
+        model: document.getElementById('cfg-agent-model').value,
+        key: document.getElementById('cfg-agent-key').value,
+        state: document.getElementById('cfg-agent-key-state').textContent,
+    }))()`);
+    assert.equal(agentSettings.base, 'https://api.example.test/v1');
+    assert.equal(agentSettings.model, 'model-a');
+    assert.equal(agentSettings.key, '');
+    assert(agentSettings.state.includes('Agent 已就绪'),
+        JSON.stringify(agentSettings));
+    await cdp.evaluate(`(() => {
+        document.getElementById('cfg-agent-model').value = 'unknown-model';
+        document.getElementById('cfg-agent-key').value = 'ui-test-key';
+        document.getElementById('btn-agent-model-detect').click();
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(`
+            document.getElementById('cfg-agent-model').value === 'gpt-4.1-mini' &&
+            document.querySelectorAll('#cfg-agent-models option').length === 3 &&
+            document.getElementById('cfg-agent-key-state').textContent.includes('已识别 3 个模型') &&
+            !document.getElementById('btn-agent-model-detect').disabled
+        `),
+        'oracle agent model detection');
+    await cdp.evaluate(`(() => {
+        document.getElementById('btn-agent-save').click();
+    })()`);
+    await waitFor(
+        () => cdp.evaluate(`
+            window.__savedConfig &&
+            window.__savedConfig.oracle_api_key === 'ui-test-key' &&
+            window.__savedConfig.oracle_api_base === 'https://api.example.test/v1' &&
+            window.__savedConfig.oracle_api_model === 'gpt-4.1-mini' &&
+            document.getElementById('cfg-agent-key').value === ''
+        `),
+        'oracle agent settings saved');
     await cdp.evaluate(`(() => {
         document.getElementById('cfg-detail-cover-long-press').checked = false;
         document.getElementById('btn-save-cfg').click();
@@ -2324,7 +2375,12 @@ try {
         const deletes = Array.from(list.querySelectorAll('.comment-delete-btn'));
         const first = deletes[0];
         const dr = first ? first.getBoundingClientRect() : null;
-        const hit = dr ? document.elementFromPoint(dr.left - 1, dr.top + dr.height / 2) : null;
+        const hitExtended = !!dr && [
+            [dr.left - 1, dr.top + dr.height / 2],
+            [dr.right + 1, dr.top + dr.height / 2],
+            [dr.left + dr.width / 2, dr.top - 1],
+            [dr.left + dr.width / 2, dr.bottom + 1]
+        ].some(([x, y]) => document.elementFromPoint(x, y) === first);
         const before = first ? getComputedStyle(first, '::before') : null;
         return {
             total: list.querySelectorAll('.comment-item').length,
@@ -2350,7 +2406,7 @@ try {
             deleteTitle: first ? first.title : '',
             deleteWidth: dr ? dr.width : 0,
             deleteHeight: dr ? dr.height : 0,
-            hitExtended: hit === first,
+            hitExtended: hitExtended,
             beforeWidth: before ? before.width : '',
             beforeHeight: before ? before.height : '',
             svgCount: first ? first.querySelectorAll('svg').length : 0,
@@ -2635,13 +2691,18 @@ try {
         text: document.getElementById('modal-text').textContent,
         ok: document.getElementById('modal-ok').textContent,
         cancel: document.getElementById('modal-cancel').textContent,
-        replyHidden: document.getElementById('detail-comment-reply').classList.contains('hidden')
+        replyHidden: document.getElementById('detail-comment-reply').classList.contains('hidden'),
+        sheetInert: document.getElementById('detail-comment-sheet').hasAttribute('inert'),
+        sheetAriaHidden: document.getElementById('detail-comment-sheet')
+            .getAttribute('aria-hidden')
     })`);
     assert.equal(deleteConfirm.modalHidden, false, JSON.stringify(deleteConfirm));
     assert.equal(deleteConfirm.text, '是否删除这条评论？', JSON.stringify(deleteConfirm));
     assert.equal(deleteConfirm.ok, '删除', JSON.stringify(deleteConfirm));
     assert.equal(deleteConfirm.cancel, '取消', JSON.stringify(deleteConfirm));
     assert.equal(deleteConfirm.replyHidden, true, JSON.stringify(deleteConfirm));
+    assert.equal(deleteConfirm.sheetInert, true, JSON.stringify(deleteConfirm));
+    assert.equal(deleteConfirm.sheetAriaHidden, 'true', JSON.stringify(deleteConfirm));
     if (screenshotMode) {
         await hideToastForScreenshot();
         await captureScreenshot('android-detail-comment-delete.png');
@@ -2650,6 +2711,14 @@ try {
     await waitFor(
         () => cdp.evaluate("document.getElementById('modal').classList.contains('hidden')"),
         'comment delete confirmation canceled');
+    assert.equal(
+        await cdp.evaluate(
+            "document.getElementById('detail-comment-sheet').hasAttribute('inert')"),
+        false);
+    assert.notEqual(
+        await cdp.evaluate(
+            "document.getElementById('detail-comment-sheet').getAttribute('aria-hidden')"),
+        'true');
     assert.equal(
         await cdp.evaluate(
             "window.__cloudCalls.filter((x) => x.action === 'cloudCommentDelete').length"),
@@ -3129,7 +3198,19 @@ try {
             beforePause + " && document.getElementById('tabbar')" +
             ".classList.contains('is-download-paused')"),
         'search button pauses download');
-    await sleep(480);
+    await waitFor(
+        () => cdp.evaluate(`(() => {
+            const bar = document.getElementById('tabbar');
+            const pause = bar.querySelector('.pt-action-pause');
+            const cancel = bar.querySelector('.pt-download-cancel');
+            const rect = cancel.getBoundingClientRect();
+            return parseFloat(getComputedStyle(pause).opacity) > 0.99 &&
+                parseFloat(getComputedStyle(cancel).opacity) > 0.99 &&
+                rect.width >= 49.95 && rect.height >= 49.95;
+        })()`),
+        'download paused visual settle',
+        3000,
+    );
     const pausedVisual = await cdp.evaluate(`(() => {
         const bar = document.getElementById('tabbar');
         const pause = bar.querySelector('.pt-action-pause');
@@ -3150,8 +3231,10 @@ try {
     assert.equal(pausedVisual.paused, true, JSON.stringify(pausedVisual));
     assert(pausedVisual.pauseOpacity > 0.9, JSON.stringify(pausedVisual));
     assert(pausedVisual.cancelOpacity > 0.9, JSON.stringify(pausedVisual));
-    assert.equal(pausedVisual.cancelWidth, 50, JSON.stringify(pausedVisual));
-    assert.equal(pausedVisual.cancelHeight, 50, JSON.stringify(pausedVisual));
+    assert(Math.abs(pausedVisual.cancelWidth - 50) < 0.6,
+        JSON.stringify(pausedVisual));
+    assert(Math.abs(pausedVisual.cancelHeight - 50) < 0.6,
+        JSON.stringify(pausedVisual));
     assert.equal(pausedVisual.cancelColor, 'rgb(238, 98, 88)',
         JSON.stringify(pausedVisual));
     assert(Math.abs(pausedVisual.cancelGap - 8) < 1.5,

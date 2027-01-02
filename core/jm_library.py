@@ -73,6 +73,35 @@ class JmLibrary(object):
         self.store_path = os.path.abspath(store_path)
         self._lock = _lock_for(self.store_path)
 
+    def set_download_root(self, download_root, rewrite_from=None):
+        """切换下载根目录；迁移文件后同步改写书架中记录的绝对路径。"""
+        new_root = os.path.abspath(download_root or '.')
+        old_root = os.path.abspath(rewrite_from) if rewrite_from else ''
+        with self._lock:
+            self.download_root = new_root
+            if not old_root or old_root == new_root:
+                return
+            data = self._read()
+
+            def rewrite(value):
+                if isinstance(value, list):
+                    return [rewrite(item) for item in value]
+                if isinstance(value, dict):
+                    return {key: rewrite(item) for key, item in value.items()}
+                if not isinstance(value, str):
+                    return value
+                try:
+                    relative = os.path.relpath(value, old_root)
+                except Exception:
+                    return value
+                if relative == os.pardir or relative.startswith(
+                        os.pardir + os.sep):
+                    return value
+                return os.path.join(new_root, relative)
+
+            data['albums'] = rewrite(data.get('albums') or {})
+            self._write(data)
+
     # ------------------------------------------------------------------
     # 存储
     # ------------------------------------------------------------------
@@ -227,7 +256,7 @@ class JmLibrary(object):
     # ------------------------------------------------------------------
     def record_download(self, album_id, download_result=None, export_mode='folder',
                         cleanup=False, album=None, photo_dirs=None, title='',
-                        authors=None, page_count=0, merge=False):
+                        authors=None, page_count=0, merge=False, tags=None):
         """记录/更新一个本子的下载结果。
 
         :param download_result: jmcomic.download_album() 的返回值（2.7+ 为
@@ -266,6 +295,27 @@ class JmLibrary(object):
                 elif raw_authors:
                     authors = [str(raw_authors)]
         authors = list(authors or [])
+        if tags is None and detail is not None:
+            tags = getattr(detail, 'tags', None)
+        if isinstance(tags, (list, tuple)):
+            clean_tags = []
+            for tag in tags:
+                if isinstance(tag, dict):
+                    text = tag.get('name') or tag.get('tag') or \
+                        tag.get('title') or ''
+                elif isinstance(tag, str):
+                    text = tag
+                else:
+                    text = getattr(tag, 'name', None) or \
+                        getattr(tag, 'title', None) or ''
+                text = str(text or '').strip()
+                if text and text not in clean_tags:
+                    clean_tags.append(text)
+            tags = clean_tags
+        elif tags:
+            tags = [str(tags).strip()] if str(tags).strip() else []
+        else:
+            tags = []
 
         # ---------- 导出文件 / 图片目录（来自 DownloadResult.manifest） ----------
         export_files = []
@@ -384,6 +434,7 @@ class JmLibrary(object):
             'id': aid,
             'title': title or '(未知标题)',
             'authors': authors,
+            'tags': tags,
             'page_count': int(page_count or 0),
             'export_mode': export_mode,
             'paths': paths,
@@ -399,6 +450,8 @@ class JmLibrary(object):
             data = self._read()
             albums = data.setdefault('albums', {})
             old = albums.get(aid) or {}
+            if old and not entry.get('tags'):
+                entry['tags'] = list(old.get('tags') or [])
             if merge and old:
                 entry['paths'] = [p for p in _dedupe(
                     list(old.get('paths') or []) + list(entry['paths'] or []))
@@ -434,6 +487,8 @@ class JmLibrary(object):
                     entry['title'] = old.get('title') or entry.get('title')
                 if not entry.get('authors'):
                     entry['authors'] = list(old.get('authors') or [])
+                if not entry.get('tags'):
+                    entry['tags'] = list(old.get('tags') or [])
             if old.get('added_at'):
                 entry['added_at'] = old['added_at']
             albums[aid] = entry
@@ -545,6 +600,7 @@ class JmLibrary(object):
                     'id': aid,
                     'title': title,
                     'authors': [],
+                    'tags': [],
                     'page_count': 0,
                     'export_mode': mode,
                     'paths': [full],
@@ -596,6 +652,7 @@ class JmLibrary(object):
                     'id': aid,
                     'title': title,
                     'authors': [],
+                    'tags': [],
                     'page_count': page_count,
                     'export_mode': 'folder',
                     'paths': [full],

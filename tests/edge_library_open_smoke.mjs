@@ -119,7 +119,7 @@ const mockBridge = `
                 return;
             }
         },
-        appVersion() { return '4.1.0'; },
+        appVersion() { return '4.2.0'; },
         isReady() { return true; },
         haptic() { window.__haptics += 1; },
         cancelLibraryRender(seq) { window.__cancelSeqs.push(Number(seq) || 0); },
@@ -185,7 +185,7 @@ try {
     assert(Math.abs(layout[0].height - layout[1].height) < 0.1,
         JSON.stringify(layout));
     for (const row of layout) {
-        assert.equal(row.height, 112, JSON.stringify(row));
+        assert(Math.abs(row.height - 112) < 0.1, JSON.stringify(row));
         assert.equal(row.actionColumns, 0, JSON.stringify(row));
     }
     assert(

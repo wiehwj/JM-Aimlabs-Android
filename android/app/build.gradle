@@ -80,8 +80,8 @@ android {
         applicationId "com.jmcomic.gui"
         minSdk 24
         targetSdk 34
-        versionCode 27
-        versionName "4.1.0"
+        versionCode 28
+        versionName "4.2.0"
 
         // Python 解释器是原生组件，必须显式声明 ABI。
         //   arm64-v8a : 现在的真机

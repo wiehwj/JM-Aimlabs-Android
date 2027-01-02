@@ -188,6 +188,16 @@ class _FakeCloudClient(object):
         return SimpleNamespace(res_data={'status': 'ok'})
 
 
+class AuthExpiredException(Exception):
+    pass
+
+
+class _ExpiredFavoriteApiClient(_FakeCloudClient):
+    def favorite_folder(self, page=1, order_by='mr', folder_id='0'):
+        self.calls.append(('favorite-expired', page, order_by, folder_id))
+        raise AuthExpiredException('未登录或登录状态已失效')
+
+
 class _Emitter(object):
     def __init__(self):
         self.events = []
@@ -247,6 +257,40 @@ class CloudAccountServiceTests(unittest.TestCase):
         self.assertIn(('favorite-add', '350234', '10', True),
                       self.client.calls)
         self.assertIn(('folder-create', '新收藏夹'), self.client.calls)
+
+    def test_expired_api_favorite_falls_back_to_html_read_only(self):
+        api_client = _ExpiredFavoriteApiClient()
+        html_client = _FakeCloudClient()
+        self.service._auth_client = lambda: api_client
+        self.service.build_client_exact = lambda impl: (
+            html_client if impl == 'html' else api_client)
+
+        page = self.service.cloud_favorites(1, '0', 'mr')
+
+        self.assertEqual(page['items'][0]['id'], '350234')
+        self.assertEqual(page['folders'][0]['id'], '10')
+        self.assertIn(('favorite-expired', 1, 'mr', '0'),
+                      api_client.calls)
+        self.assertIn(('favorites', 1, 'mr', '0'), html_client.calls)
+
+    def test_refresh_without_saved_password_rejects_expired_favorite_token(self):
+        class _NoPasswordAuth(object):
+            username = 'alice'
+            password = ''
+            remember = True
+
+            def is_logged_in(self):
+                return True
+
+            def mark_verified(self):
+                raise AssertionError('expired token must not be marked verified')
+
+        api_client = _ExpiredFavoriteApiClient()
+        self.service.auth = _NoPasswordAuth()
+        self.service._auth_client = lambda: api_client
+
+        with self.assertRaisesRegex(RuntimeError, '会话已失效'):
+            self.service.refresh_login()
 
     def test_watch_tracking_like_and_tags(self):
         watch = self.service.cloud_watch_history(2)

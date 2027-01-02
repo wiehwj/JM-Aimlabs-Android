@@ -52,6 +52,28 @@ class RecommendProfileTest(unittest.TestCase):
     def test_empty_profile_is_safe(self):
         self.assertEqual(collect_interest_profile(), [])
 
+    def test_cloud_favorites_watch_and_tracking_join_interest_profile(self):
+        profile = collect_interest_profile(
+            cloud_favorites=[
+                {'id': '1', 'title': 'Cloud Favorite',
+                 'tags': ['云收藏标签'], 'authors': ['云作者']},
+            ],
+            cloud_history=[
+                {'id': '2', 'title': 'Cloud Watch', 'tags': ['云观看标签']},
+            ],
+            cloud_tracking=[
+                {'id': '3', 'title': 'Cloud Tracking', 'tags': ['云追更标签']},
+            ],
+        )
+        terms = {item['term']: item['reason'] for item in profile}
+
+        self.assertIn('云收藏标签', terms)
+        self.assertIn('云观看标签', terms)
+        self.assertIn('云追更标签', terms)
+        self.assertIn('云收藏', terms['云收藏标签'])
+        self.assertIn('云端观看', terms['云观看标签'])
+        self.assertIn('云追更', terms['云追更标签'])
+
 
 if __name__ == '__main__':
     unittest.main()

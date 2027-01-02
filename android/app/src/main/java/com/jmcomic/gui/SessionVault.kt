@@ -5,6 +5,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -12,7 +13,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 账号会话安全存储：密钥驻留 Android Keystore，磁盘只保存 AES-GCM 密文。
+ * 账号会话 / 本子之神 API Key 安全存储：密钥驻留 Android Keystore，
+ * 磁盘只保存 AES-GCM 密文。
  *
  * Python 侧通过 Chaquopy 调用 save/load/clear，不把密码、Cookie 或 JWT
  * 写入普通配置文件。
@@ -70,17 +72,33 @@ object SessionVault {
             }
             val target = File(dir, name)
             val tmp = File(dir, name + ".tmp")
-            tmp.writeBytes(
-                Base64.encodeToString(payload, Base64.NO_WRAP)
-                    .toByteArray(Charsets.UTF_8)
-            )
-            if (target.exists() && !target.delete()) {
-                tmp.delete()
-                return false
+            FileOutputStream(tmp).use { out ->
+                out.write(
+                    Base64.encodeToString(payload, Base64.NO_WRAP)
+                        .toByteArray(Charsets.UTF_8)
+                )
+                out.flush()
+                out.fd.sync()
             }
             if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
+                // Linux/Android 同目录 rename 会原子替换旧目标；仅在文件系统
+                // 不支持覆盖改名时回退为“旧文件 -> 备份 -> 新文件”，失败时
+                // 恢复备份，绝不先删除唯一的旧密文。
+                val backup = File(dir, name + ".bak")
+                if (backup.exists()) backup.delete()
+                val hadTarget = target.exists()
+                if (hadTarget && !target.renameTo(backup)) {
+                    tmp.delete()
+                    return false
+                }
+                if (!tmp.renameTo(target)) {
+                    if (hadTarget && !target.exists()) {
+                        backup.renameTo(target)
+                    }
+                    tmp.delete()
+                    return false
+                }
+                if (backup.exists()) backup.delete()
             }
             true
         } catch (t: Throwable) {
@@ -92,7 +110,14 @@ object SessionVault {
     @JvmStatic
     fun load(dirPath: String, name: String): String? {
         return try {
-            val file = File(dirPath, name)
+            var file = File(dirPath, name)
+            val backup = File(dirPath, name + ".bak")
+            if (!file.isFile && backup.isFile) {
+                // 上次原子替换在极端文件系统上中断时自动恢复旧密文。
+                if (backup.renameTo(file)) {
+                    file = File(dirPath, name)
+                }
+            }
             if (!file.isFile) {
                 return null
             }
@@ -125,6 +150,10 @@ object SessionVault {
             val tmp = File(dirPath, name + ".tmp")
             if (tmp.exists()) {
                 tmp.delete()
+            }
+            val backup = File(dirPath, name + ".bak")
+            if (backup.exists()) {
+                backup.delete()
             }
         } catch (_: Throwable) {
             // 退出登录不能因清理失败阻断；内存态仍会立即清空。

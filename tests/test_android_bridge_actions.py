@@ -73,6 +73,32 @@ class _FakeService(object):
         return items, 80, 8
 
 
+class _FiniteFeedService(_FakeService):
+    """Every source is intentionally tiny and repeats the same IDs per page."""
+
+    def _fixed(self, prefix):
+        return [{
+            'id': prefix + str(index),
+            'title': prefix + ' stable ' + str(index),
+            'tags': ['稳定标签'],
+        } for index in range(8)]
+
+    def search_entries(self, term, stype='site', page=1, **_kwargs):
+        return self._fixed('q'), 8, 1
+
+    def ranking(self, kind='week', category='0', page=1):
+        return self._fixed('r'), 8, 1
+
+    def latest_entries(self, page=1):
+        return self._fixed('l'), 8, 1
+
+    def serialization_entries(self, date='0', ser_type='all', page=1):
+        return self._fixed('s'), 8, 1
+
+    def random_recommend_entries(self):
+        return self._fixed('x'), 8, 1
+
+
 class AndroidBridgeActionsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -183,6 +209,90 @@ class AndroidBridgeActionsTest(unittest.TestCase):
         self.assertEqual(len(event['items']), 10)
         self.assertTrue(event['items'])
         self.assertTrue(all(item['reason'] for item in event['items']))
+
+    def test_feed_recycles_a_tiny_catalog_instead_of_ending(self):
+        self.service = _FiniteFeedService(self.userdata)
+        android_bridge._service = self.service
+        android_bridge.handle({
+            'action': 'feed', 'reset': True, 'seq': 1})
+        events = [self._last_event('feed')]
+        for seq in range(2, 9):
+            android_bridge.handle({'action': 'feed', 'seq': seq})
+            events.append(self._last_event('feed'))
+
+        self.assertTrue(all(len(event['items']) == 10 for event in events))
+        self.assertTrue(all(not event['done'] for event in events))
+        self.assertTrue(any(event.get('recycled') for event in events))
+
+    def test_feed_profile_reads_cloud_favorites_watch_and_tracking(self):
+        self.service.auth_status = lambda: {
+            'loggedIn': True, 'userId': 'u1', 'username': 'tester',
+        }
+        self.service.cloud_favorites = lambda **_kwargs: {
+            'items': [{
+                'id': '101', 'title': 'Cloud favorite',
+                'tags': ['云收藏标签'], 'authors': ['云作者'],
+            }],
+        }
+        self.service.cloud_watch_history = lambda **_kwargs: {
+            'items': [{
+                'id': '102', 'title': 'Cloud watched',
+                'tags': ['云观看标签'],
+            }],
+        }
+        self.service.cloud_tracking = lambda **_kwargs: {
+            'items': [{
+                'id': '103', 'title': 'Cloud tracked',
+                'tags': ['云追更标签'],
+            }],
+        }
+
+        context = android_bridge._feed_profile_context(
+            self.service, android_bridge._feed_state)
+        terms = {item['term']: item['reason']
+                 for item in context['profile']}
+
+        self.assertIn('云收藏标签', terms)
+        self.assertIn('云观看标签', terms)
+        self.assertIn('云追更标签', terms)
+        self.assertIn('云收藏', terms['云收藏标签'])
+        self.assertTrue({'101', '102', '103'} <= context['critical_ids'])
+
+    def test_failed_cloud_profile_is_only_negatively_cached_for_short_retry(self):
+        ok = {'value': False}
+        self.service.auth_status = lambda: {
+            'loggedIn': True, 'userId': 'u1', 'username': 'tester',
+        }
+
+        def make_cloud(item):
+            def call(**_kwargs):
+                if not ok['value']:
+                    raise RuntimeError('temporary outage')
+                return {'items': [item]}
+            return call
+
+        self.service.cloud_favorites = make_cloud({
+            'id': '101', 'title': 'Cloud', 'tags': ['云收藏标签']})
+        self.service.cloud_watch_history = make_cloud({
+            'id': '102', 'title': 'Watch', 'tags': ['云观看标签']})
+        self.service.cloud_tracking = make_cloud({
+            'id': '103', 'title': 'Track', 'tags': ['云追更标签']})
+
+        first = android_bridge._feed_cloud_data(
+            self.service, android_bridge._feed_state)
+        self.assertEqual(first['favorites'], [])
+        self.assertFalse(
+            android_bridge._feed_state['cloud_cache']['complete'])
+
+        ok['value'] = True
+        # 15 分钟 TTL 尚未到，但失败结果只缓存短重试窗口，因此到期后会恢复。
+        cache = android_bridge._feed_state['cloud_cache']
+        cache['loaded_at'] -= android_bridge._FEED_CLOUD_RETRY + 1
+        second = android_bridge._feed_cloud_data(
+            self.service, android_bridge._feed_state)
+        self.assertEqual(len(second['favorites']), 1)
+        self.assertEqual(len(second['history']), 1)
+        self.assertEqual(len(second['tracking']), 1)
 
 
 if __name__ == '__main__':

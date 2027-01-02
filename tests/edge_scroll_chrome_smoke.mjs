@@ -797,6 +797,190 @@ async function checkLibraryActionBar() {
     await sleep(100);
 }
 
+async function oracleChromeMetrics() {
+    return cdp.evaluate(`(() => {
+        const page = document.getElementById('page-oracle');
+        const nav = document.getElementById('tabbar');
+        const navBar = nav.querySelector('.pt-bar');
+        const tools = document.getElementById('oracle-result-tools');
+        const composer = page.querySelector('.oracle-composer');
+        const scroll = page.querySelector('.page-scroll');
+        const row = page.querySelector('.oracle-input-row');
+        const input = document.getElementById('oracle-input');
+        const send = document.getElementById('btn-oracle-send');
+        const toggle = document.getElementById('btn-oracle-results-toggle');
+        function rect(el) {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return {
+                top: r.top,
+                bottom: r.bottom,
+                height: r.height,
+                width: r.width,
+                display: cs.display,
+                visibility: cs.visibility,
+                opacity: Number(cs.opacity),
+                transformY: window.__jmScrollProbe.translateY(el),
+                position: cs.position,
+                pointerEvents: cs.pointerEvents,
+                background: cs.backgroundColor,
+                backdrop: cs.backdropFilter,
+                boxShadow: cs.boxShadow,
+            };
+        }
+        function hitInside(el) {
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+                (r.left + r.right) / 2,
+                (r.top + r.bottom) / 2
+            );
+            return !!(hit && hit.closest &&
+                hit.closest('.oracle-input-row, .oracle-result-tools'));
+        }
+        const rowRect = row.getBoundingClientRect();
+        const gapY = rowRect.top - 14;
+        const gapElement = document.elementFromPoint(innerWidth / 2, gapY);
+        return {
+            viewportHeight: innerHeight,
+            progress: parseFloat(
+                page.getAttribute('data-jm-chrome-progress')
+            ) || 0,
+            targetProgress: parseFloat(
+                page.getAttribute('data-jm-chrome-target-progress')
+            ) || 0,
+            nav: rect(nav),
+            navBar: rect(navBar),
+            composer: rect(composer),
+            row: Object.assign(rect(row), { hit: hitInside(input) }),
+            input: Object.assign(rect(input), { hit: hitInside(input) }),
+            send: Object.assign(rect(send), { hit: hitInside(send) }),
+            tools: Object.assign(rect(tools), { hit: hitInside(toggle) }),
+            scroll: rect(scroll),
+            scrollTop: scroll.scrollTop,
+            gapUnderComposer: !!(gapElement && gapElement.closest &&
+                gapElement.closest('.page-scroll') &&
+                !gapElement.closest('.oracle-composer')),
+            toolsTestY: page.getAttribute('data-jm-oracle-tools-y'),
+            toolsTestRest: page.getAttribute('data-jm-oracle-tools-rest'),
+            toolsTestSticky: page.getAttribute('data-jm-oracle-tools-sticky-top'),
+        };
+    })()`);
+}
+
+async function checkOracleChrome(width, height) {
+    const page = {
+        key: 'oracle',
+        page: 'page-oracle',
+        tab: 'oracle',
+        target: '#page-oracle .page-scroll',
+    };
+    await showPage(page, width, height);
+    await cdp.evaluate(`
+        document.getElementById('oracle-result-tools').classList.remove('hidden');
+        document.querySelector('#page-oracle .page-scroll').style.scrollBehavior = 'auto';
+    `);
+    await sleep(300);
+
+    const top = await measure(page);
+    const rest = await oracleChromeMetrics();
+    assert.equal(top.progress, 0, JSON.stringify({ page, top }));
+    assert(rest.tools.height > 0 && rest.tools.visibility !== 'hidden',
+        JSON.stringify({ page, rest }));
+    assert(rest.tools.hit, JSON.stringify({ page, rest }));
+    assert(rest.row.height >= 44, JSON.stringify({ page, rest }));
+    assert(rest.row.hit, JSON.stringify({ page, rest }));
+    assert(rest.row.bottom < rest.nav.top, JSON.stringify({ page, rest }));
+    assert.equal(rest.composer.position, 'absolute', JSON.stringify({ page, rest }));
+    assert.equal(rest.composer.pointerEvents, 'none', JSON.stringify({ page, rest }));
+    assert.equal(rest.row.pointerEvents, 'none', JSON.stringify({ page, rest }));
+    assert.equal(rest.row.background, 'rgba(0, 0, 0, 0)', JSON.stringify({
+        page, rest,
+    }));
+    assert.equal(rest.row.backdrop, 'none', JSON.stringify({
+        page, rest,
+    }));
+    assert.equal(rest.row.boxShadow, 'none', JSON.stringify({ page, rest }));
+    assert.equal(rest.input.pointerEvents, 'auto', JSON.stringify({ page, rest }));
+    assert.equal(rest.send.pointerEvents, 'auto', JSON.stringify({ page, rest }));
+    assert(rest.input.hit && rest.send.hit, JSON.stringify({ page, rest }));
+    assert.equal(rest.input.background, rest.navBar.background, JSON.stringify({
+        page, rest,
+    }));
+    assert.equal(rest.input.backdrop, rest.navBar.backdrop, JSON.stringify({
+        page, rest,
+    }));
+    assert.equal(rest.send.background, rest.navBar.background, JSON.stringify({
+        page, rest,
+    }));
+    assert.equal(rest.send.backdrop, rest.navBar.backdrop, JSON.stringify({
+        page, rest,
+    }));
+    assert(rest.input.backdrop.includes('blur(22px)'),
+        JSON.stringify({ page, rest }));
+    assert(rest.scroll.bottom >= height - 0.5, JSON.stringify({ page, rest }));
+
+    const reference = Math.max(1, top.topDistance, top.bottomDistance);
+    const fullDistance = reference / CHROME_SENSITIVITY;
+    await cdp.evaluate(
+        `window.__jmScrollProbe.scrollTo(${JSON.stringify(page.target)}, ` +
+        `${fullDistance * 0.5})`);
+    await waitChromeSettled(page, 0.5);
+    const half = await oracleChromeMetrics();
+    assert(Math.abs(half.row.transformY - half.nav.transformY) < 1,
+        JSON.stringify({ page, half }));
+    assert(half.row.bottom > rest.row.bottom + 20,
+        JSON.stringify({ page, rest, half }));
+    assert(half.tools.top >= 7.5 && half.tools.hit,
+        JSON.stringify({ page, half }));
+
+    await cdp.evaluate(
+        `window.__jmScrollProbe.scrollTo(${JSON.stringify(page.target)}, ` +
+        `${fullDistance})`);
+    await waitChromeSettled(page, 1);
+    const full = await oracleChromeMetrics();
+    assert(full.nav.top >= height - 1, JSON.stringify({ page, full }));
+    assert(Math.abs(full.row.transformY - full.nav.transformY) < 1,
+        JSON.stringify({ page, full }));
+    assert(
+        full.viewportHeight - full.row.bottom >= 7.5 &&
+        full.viewportHeight - full.row.bottom <= 12,
+        JSON.stringify({ page, full }),
+    );
+    assert(full.row.visibility !== 'hidden' && full.row.opacity > 0.99,
+        JSON.stringify({ page, full }));
+    assert(full.row.hit, JSON.stringify({ page, full }));
+    assert(full.gapUnderComposer, JSON.stringify({ page, full }));
+    assert(Math.abs(full.tools.top - 8) < 1.5,
+        JSON.stringify({ page, rest, full }));
+    assert(full.tools.height > 0 && full.tools.visibility !== 'hidden',
+        JSON.stringify({ page, full }));
+    assert(full.tools.hit, JSON.stringify({ page, full }));
+    assert(full.toolsTestY && full.toolsTestRest && full.toolsTestSticky,
+        JSON.stringify({ page, full }));
+
+    await cdp.evaluate(
+        `window.__jmScrollProbe.scrollTo(${JSON.stringify(page.target)}, ` +
+        `${fullDistance * 0.5})`);
+    await waitChromeSettled(page, 0.5);
+    const reverse = await oracleChromeMetrics();
+    assert(Math.abs(reverse.row.transformY - reverse.nav.transformY) < 1,
+        JSON.stringify({ page, reverse }));
+    assert(reverse.row.transformY < full.row.transformY - 20,
+        JSON.stringify({ page, full, reverse }));
+    assert(reverse.tools.top >= 7.5 && reverse.tools.top > full.tools.top,
+        JSON.stringify({ page, full, reverse }));
+
+    await cdp.evaluate(
+        `window.__jmScrollProbe.scrollTo(${JSON.stringify(page.target)}, 0)`);
+    await sleep(100);
+    const restored = await oracleChromeMetrics();
+    assert.equal(restored.progress, 0, JSON.stringify({ page, restored }));
+    assert(Math.abs(restored.row.transformY) < 0.6,
+        JSON.stringify({ page, restored }));
+    assert(Math.abs(restored.tools.top - rest.tools.top) < 1,
+        JSON.stringify({ page, rest, restored }));
+}
+
 async function checkDynamicFilterHeight() {
     const page = PAGES.find((item) => item.key === 'discover-week');
     await showPage(page, 390, 844);
@@ -1227,6 +1411,9 @@ try {
         844,
     );
     await checkLibraryActionBar();
+    for (const [width, height] of WIDTHS) {
+        await checkOracleChrome(width, height);
+    }
     await checkDynamicFilterHeight();
     for (const [width, height] of WIDTHS) {
         await checkFeedSnap(width, height);

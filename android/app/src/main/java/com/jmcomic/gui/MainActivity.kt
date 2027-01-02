@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -16,14 +17,17 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -54,6 +58,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 单 Activity + WebView 架构：
@@ -70,7 +75,14 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "JMComicGUI"
         private const val APP_URL = "file:///android_asset/index.html"
+        private const val PREFS_SETTINGS = "jm_aimlabs_settings"
+        private const val PREF_DOWNLOAD_DIR = "download_dir"
         private const val REQUEST_CODE_MIGRATE_TREE = 1002
+        private const val REQUEST_CODE_DOWNLOAD_TREE = 1003
+        private const val REQUEST_CODE_ALL_FILES_ACCESS = 1004
+        private const val REQUEST_CODE_LEGACY_STORAGE = 1005
+        private const val REQUEST_CODE_OPEN_PUBLIC_DOWNLOAD = 1006
+        private const val REQUEST_CODE_LEGACY_OPEN_PUBLIC = 1007
         private const val MAX_MIGRATION_FILES = 50000
         private const val MAX_MIGRATION_BYTES = 64L * 1024L * 1024L * 1024L
         private const val MIGRATION_FREE_SPACE_MARGIN = 64L * 1024L * 1024L
@@ -96,9 +108,20 @@ class MainActivity : AppCompatActivity() {
     private var pageReady = false
     @Volatile private var trustedBridgePage = false
     private var relockOnResume = false
+    @Volatile private var readerActive = false
+    @Volatile private var readerVolumeKeys = false
+    private var readerBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var readerOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var readerPreviousBrightness =
+        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var readerPreviousOrientation =
+        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     // 下载根目录（书架阅读器用它把图片喂给 WebView；所有路径访问都以此为准）
     @Volatile private var downloadDir: File? = null
+    @Volatile private var openAfterRelocate = false
+    @Volatile private var downloadDirWarning: String = ""
+    private val relocationInFlight = AtomicBoolean(false)
     private val pdfRenderLock = Any()
     private var pdfRenderGeneration = 0L
     private val cancelledLibraryRenderSeqs = mutableSetOf<Int>()
@@ -144,6 +167,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (readerActive && readerVolumeKeys) {
+            val action = when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN -> "next"
+                KeyEvent.KEYCODE_VOLUME_UP -> "previous"
+                else -> ""
+            }
+            if (action.isNotEmpty()) {
+                if ((event?.repeatCount ?: 0) == 0) {
+                    try {
+                        postToJs(
+                            JSONObject()
+                                .put("kind", "readerKey")
+                                .put("action", action)
+                                .toString()
+                        )
+                    } catch (_ignored: Throwable) {
+                    }
+                }
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (readerActive && readerVolumeKeys &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        ) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun applyReaderSession(
+        active: Boolean,
+        brightness: Double,
+        orientation: String,
+        volumeKeys: Boolean
+    ) {
+        val wasActive = readerActive
+        if (active && !wasActive) {
+            readerPreviousBrightness = window.attributes.screenBrightness
+            readerPreviousOrientation = requestedOrientation
+        }
+        if (active) {
+            readerActive = true
+            readerVolumeKeys = volumeKeys
+            readerBrightness = if (brightness < 0.0) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            } else {
+                brightness.toFloat().coerceIn(0.05f, 1.0f)
+            }
+            readerOrientation = when (orientation.lowercase()) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            val attrs = window.attributes
+            attrs.screenBrightness = readerBrightness
+            window.attributes = attrs
+            requestedOrientation = readerOrientation
+            return
+        }
+        readerActive = false
+        readerVolumeKeys = false
+        if (wasActive) {
+            val attrs = window.attributes
+            attrs.screenBrightness = readerPreviousBrightness
+            window.attributes = attrs
+            requestedOrientation = readerPreviousOrientation
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         if (isFinishing || isChangingConfigurations) return
@@ -160,6 +258,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun defaultDownloadDirectory(): File {
+        val downloadRoot = getExternalFilesDir(null) ?: filesDir
+        return try {
+            File(downloadRoot, "JMComic").canonicalFile
+        } catch (t: Throwable) {
+            File(downloadRoot, "JMComic").absoluteFile
+        }
+    }
+
+    private fun isInsideAppDownloadRoot(dir: File): Boolean {
+        return try {
+            val appRoot = (getExternalFilesDir(null) ?: filesDir).canonicalFile
+            val target = dir.canonicalFile
+            target == appRoot ||
+                target.path.startsWith(appRoot.path + File.separator)
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    private fun canUseDownloadDirectory(dir: File): Boolean {
+        if (isInsideAppDownloadRoot(dir)) return true
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                Environment.isExternalStorageManager()
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q -> true
+            else -> checkSelfPermission(
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun resolveInitialDownloadDir(): File {
+        val fallback = defaultDownloadDirectory()
+        val saved = getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
+            .getString(PREF_DOWNLOAD_DIR, null)
+            ?.trim()
+            .orEmpty()
+        if (saved.isEmpty()) return fallback
+        return try {
+            val dir = File(saved).canonicalFile
+            if (canUseDownloadDirectory(dir) &&
+                (dir.isDirectory || dir.mkdirs())
+            ) {
+                dir
+            } else {
+                downloadDirWarning =
+                    "原下载目录当前无法访问，已临时使用应用专属目录。" +
+                    "请到“下载设置”重新选择目录并授予权限；原文件没有被删除。"
+                fallback
+            }
+        } catch (t: Throwable) {
+            downloadDirWarning =
+                "原下载目录当前无法访问，已临时使用应用专属目录。" +
+                "请到“下载设置”重新选择目录并授予权限；原文件没有被删除。"
+            fallback
+        }
+    }
+
     private fun initializeApp() {
         // Chaquopy 初始化（manifest 里用的是 PyApplication，一般已经启动过了）
         if (!Python.isStarted()) {
@@ -170,11 +327,11 @@ class MainActivity : AppCompatActivity() {
         // 同时驱动前台服务，避免 App 退到后台后下载被系统回收。
         val emitter = PyEmitter { json -> onPythonEvent(json) }
 
-        // 下载目录用应用专属外部目录：Android 10+ 无需任何存储权限，
-        // 文件管理器也能看到（Android/data/<包名>/files/JMComic）。
-        val downloadRoot = getExternalFilesDir(null) ?: filesDir
-        val downloadDirPath = downloadRoot.absolutePath + "/JMComic"
-        downloadDir = try { File(downloadDirPath).canonicalFile } catch (t: Throwable) { null }
+        // 默认仍使用应用专属外部目录；用户主动选择后，可持久化到“下载”等
+        // 本机公共目录。公共目录在 Android 11+ 需要“所有文件访问”授权。
+        val initialDownloadDir = resolveInitialDownloadDir()
+        val downloadDirPath = initialDownloadDir.absolutePath
+        downloadDir = initialDownloadDir
 
         // init() 里要导入 jmcomic / 探测依赖，在低端机上可能耗时 1~3 秒；
         // 放后台线程，避免主线程卡住导致启动黑屏或 ANR。
@@ -775,10 +932,36 @@ class MainActivity : AppCompatActivity() {
             main.post {
                 if (dir == null || !dir.exists()) {
                     Toast.makeText(this@MainActivity, "下载目录不存在", Toast.LENGTH_SHORT).show()
-                } else {
-                    openFolderWithSystem(dir)
+                } else if (isInsideAppDownloadRoot(dir)) {
+                    // Android/data 对其他应用不可见，先迁移到系统“下载/JMComic”，
+                    // 再直接打开系统 DocumentsUI 的精确目录。
+                    beginOpenPublicDownloadFolder()
+                } else if (!openFolderWithSystem(dir)) {
+                    // 极少数自定义目录仍可能没有对应文件管理器，保留应用内
+                    // 全屏目录页作为最后兜底，不弹第二个原生窗口。
+                    postDownloadFolderBrowser("")
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun browseDownloadFolder(relativePath: String) {
+            if (!trustedBridgePage) return
+            main.post { postDownloadFolderBrowser(relativePath) }
+        }
+
+        @JavascriptInterface
+        fun openDownloadFile(relativePath: String) {
+            if (!trustedBridgePage) return
+            val root = downloadDir ?: return
+            val file = resolveDownloadEntry(root, relativePath) ?: return
+            main.post { openWithSystemFile(file) }
+        }
+
+        @JavascriptInterface
+        fun chooseDownloadFolder() {
+            if (!trustedBridgePage) return
+            main.post { beginChooseDownloadFolder() }
         }
 
         /** 数据迁移：选择旧版数据所在目录，复制到当前目录后重建书架。 */
@@ -787,14 +970,36 @@ class MainActivity : AppCompatActivity() {
             if (!trustedBridgePage) return
             main.post { launchMigrationFolderPicker() }
         }
+
+        /**
+         * 阅读器窗口状态：亮度只覆盖当前 Activity，退出阅读器即恢复；
+         * 方向同样在退出时恢复。音量键翻页只在阅读器打开时拦截。
+         */
+        @JavascriptInterface
+        fun setReaderSession(
+            active: Boolean,
+            brightness: Double,
+            orientation: String,
+            volumeKeys: Boolean
+        ) {
+            if (!trustedBridgePage) return
+            main.post {
+                try {
+                    applyReaderSession(
+                        active, brightness, orientation, volumeKeys)
+                } catch (_ignored: Throwable) {
+                }
+            }
+        }
     }
 
     /**
-     * 用系统文件管理器打开下载目录。
+     * 用系统文件管理器打开下载目录，返回是否成功交给系统。
      * 各厂商文件管理器对「打开目录」的支持度不一：先试 resource/folder，
-     * 再试 inode/directory，都失败则给出提示（比只在日志里打印路径直观）。
+     * 再试 inode/directory；都失败时由调用方决定是否回退应用内目录浏览器。
      */
-    private fun openFolderWithSystem(dir: File) {
+    private fun openFolderWithSystem(dir: File): Boolean {
+        if (openInDocumentsUi(dir)) return true
         val uri = try {
             FileProvider.getUriForFile(this, "$packageName.fileprovider", dir)
         } catch (t: Throwable) {
@@ -808,13 +1013,457 @@ class MainActivity : AppCompatActivity() {
                 }
                 try {
                     startActivity(intent)
-                    return
+                    return true
                 } catch (ignored: Throwable) {
                     // 尝试下一种 MIME
                 }
             }
         }
-        Toast.makeText(this, "没有可打开文件夹的文件管理器", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    private fun openInDocumentsUi(dir: File): Boolean {
+        val documentId = try {
+            val externalRoot = Environment.getExternalStorageDirectory().canonicalFile
+            val target = dir.canonicalFile
+            if (target != externalRoot &&
+                !target.path.startsWith(externalRoot.path + File.separator)
+            ) {
+                return false
+            }
+            val relative = if (target == externalRoot) {
+                ""
+            } else {
+                target.relativeTo(externalRoot).invariantSeparatorsPath
+            }
+            if (relative.isEmpty()) "primary:" else "primary:$relative"
+        } catch (t: Throwable) {
+            return false
+        }
+        val documentUri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents", documentId
+        )
+        val probe = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(documentUri, "vnd.android.document/directory")
+        }
+        val handler = try {
+            packageManager.queryIntentActivities(
+                probe, PackageManager.MATCH_DEFAULT_ONLY
+            ).firstOrNull {
+                it.activityInfo.packageName.contains(
+                    "documentsui", ignoreCase = true
+                )
+            }
+        } catch (t: Throwable) {
+            null
+        } ?: return false
+        val intent = Intent(probe).apply {
+            setClassName(
+                handler.activityInfo.packageName,
+                handler.activityInfo.name
+            )
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, documentUri)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK
+            )
+        }
+        return try {
+            startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    private fun publicDownloadDirectory(): File =
+        File(Environment.getExternalStorageDirectory(), "Download/JMComic")
+
+    private fun hasPublicDownloadAccess(): Boolean {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                Environment.isExternalStorageManager()
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P ->
+                checkSelfPermission(
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+            else -> true
+        }
+    }
+
+    private fun beginOpenPublicDownloadFolder() {
+        if (!hasPublicDownloadAccess()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                try {
+                    startActivityForResult(
+                        intent, REQUEST_CODE_OPEN_PUBLIC_DOWNLOAD
+                    )
+                } catch (t: Throwable) {
+                    try {
+                        startActivityForResult(
+                            Intent(
+                                Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+                            ),
+                            REQUEST_CODE_OPEN_PUBLIC_DOWNLOAD
+                        )
+                    } catch (ignored: Throwable) {
+                        emitDownloadDirError(
+                            "无法打开“所有文件访问”授权页"
+                        )
+                    }
+                }
+            } else {
+                requestPermissions(
+                    arrayOf(
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        Manifest.permission.READ_EXTERNAL_STORAGE
+                    ),
+                    REQUEST_CODE_LEGACY_OPEN_PUBLIC
+                )
+            }
+            return
+        }
+        migrateAndOpenPublicDownloadFolder()
+    }
+
+    private fun migrateAndOpenPublicDownloadFolder() {
+        val target = publicDownloadDirectory()
+        try {
+            if (!target.isDirectory && !target.mkdirs()) {
+                throw IllegalStateException("无法创建公共下载目录")
+            }
+            if (!target.canWrite()) {
+                throw IllegalStateException("公共下载目录不可写")
+            }
+        } catch (t: Throwable) {
+            emitDownloadDirError(t.message ?: "无法使用系统下载目录")
+            return
+        }
+        invokeRelocateDownloadDir(target, migrate = true, openAfter = true)
+    }
+
+    private fun isSameOrInside(root: File, target: File): Boolean {
+        return try {
+            val r = root.canonicalFile
+            val t = target.canonicalFile
+            t == r || t.path.startsWith(r.path + File.separator)
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    private fun openWithSystemFile(file: File) {
+        if (!file.isFile) return
+        val uri = try {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        } catch (t: Throwable) {
+            Toast.makeText(this, "无法共享该文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ext = file.extension.lowercase()
+        val mime = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(intent)
+        } catch (t: Throwable) {
+            Toast.makeText(this, "没有可打开该文件的应用", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun resolveDownloadEntry(root: File, relativePath: String): File? {
+        return try {
+            val safeRoot = root.canonicalFile
+            val relative = relativePath.trim()
+                .replace('\\', '/')
+                .trimStart('/')
+            val target = if (relative.isEmpty()) {
+                safeRoot
+            } else {
+                File(safeRoot, relative).canonicalFile
+            }
+            if (target != safeRoot &&
+                !target.path.startsWith(safeRoot.path + File.separator)
+            ) {
+                null
+            } else {
+                target
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    private fun relativeDownloadPath(root: File, target: File): String {
+        return try {
+            val relative = target.canonicalFile.relativeTo(root.canonicalFile)
+            if (relative.path == ".") "" else relative.invariantSeparatorsPath
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
+    private fun postDownloadFolderBrowser(relativePath: String) {
+        val root = downloadDir
+        val current = root?.let { resolveDownloadEntry(it, relativePath) }
+        if (root == null || current == null || !current.isDirectory) {
+            postToJs(
+                JSONObject()
+                    .put("kind", "downloadFolderError")
+                    .put("message", "下载目录不存在或不可访问")
+                    .toString()
+            )
+            return
+        }
+        val entries = try {
+            (current.listFiles() ?: emptyArray()).sortedWith(
+                compareByDescending<File> { it.isDirectory }
+                    .thenBy { it.name.lowercase() }
+            )
+        } catch (t: Throwable) {
+            emptyList<File>()
+        }
+        val rows = JSONArray()
+        entries.forEach { entry ->
+            val item = JSONObject()
+                .put("name", entry.name)
+                .put("relativePath", relativeDownloadPath(root, entry))
+                .put("directory", entry.isDirectory)
+            if (!entry.isDirectory) item.put("size", entry.length())
+            rows.put(item)
+        }
+        val normalized = relativeDownloadPath(root, current)
+        val parent = if (normalized.isEmpty()) {
+            ""
+        } else {
+            relativeDownloadPath(root, current.parentFile ?: root)
+        }
+        postToJs(
+            JSONObject()
+                .put("kind", "downloadFolderBrowser")
+                .put("path", current.absolutePath)
+                .put("relativePath", normalized)
+                .put("parentPath", parent)
+                .put("entries", rows)
+                .toString()
+        )
+    }
+
+    private fun beginChooseDownloadFolder() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager()
+        ) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            try {
+                startActivityForResult(
+                    intent, REQUEST_CODE_ALL_FILES_ACCESS
+                )
+            } catch (t: Throwable) {
+                try {
+                    startActivityForResult(
+                        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                        REQUEST_CODE_ALL_FILES_ACCESS
+                    )
+                } catch (ignored: Throwable) {
+                    emitDownloadDirError("无法打开“所有文件访问”授权页")
+                }
+            }
+            return
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            checkSelfPermission(
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                ),
+                REQUEST_CODE_LEGACY_STORAGE
+            )
+            return
+        }
+        launchDownloadFolderPicker()
+    }
+
+    private fun launchDownloadFolderPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, REQUEST_CODE_DOWNLOAD_TREE)
+        } catch (t: Throwable) {
+            emitDownloadDirError("无法打开系统目录选择器")
+        }
+    }
+
+    private fun resolveTreeDirectory(treeUri: Uri): File? {
+        if (!treeUri.authority.orEmpty().contains("externalstorage.documents")) {
+            return null
+        }
+        val docId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (t: Throwable) {
+            return null
+        }
+        val pieces = docId.split(":", limit = 2)
+        val volumeId = pieces.getOrNull(0).orEmpty().lowercase()
+        val relative = Uri.decode(pieces.getOrNull(1).orEmpty()).trim('/')
+        val volumeRoot = when {
+            volumeId == "primary" -> Environment.getExternalStorageDirectory()
+            volumeId.isNotEmpty() && volumeId.matches(Regex("[A-Za-z0-9_-]+")) ->
+                File("/storage", volumeId)
+            else -> return null
+        }
+        if (!volumeRoot.exists() || !volumeRoot.isDirectory) return null
+        return try {
+            val root = volumeRoot.canonicalFile
+            val target = (if (relative.isEmpty()) root else File(root, relative))
+                .canonicalFile
+            if (!isSameOrInside(root, target)) return null
+            if (!target.exists() && !target.mkdirs()) return null
+            if (!target.isDirectory || !target.canWrite()) return null
+            target
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    private fun confirmDownloadDirectory(target: File) {
+        val current = try { downloadDir?.canonicalFile } catch (t: Throwable) { null }
+        if (current == target) {
+            Toast.makeText(this, "已经是当前下载目录", Toast.LENGTH_SHORT).show()
+            postToJs(JSONObject().put("kind", "downloadDirCancelled").toString())
+            return
+        }
+        if (current != null && (
+                target.path.startsWith(current.path + File.separator) ||
+                    current.path.startsWith(target.path + File.separator)
+                )
+        ) {
+            emitDownloadDirError("新旧下载目录不能互相包含，请选择独立文件夹")
+            return
+        }
+        val hasCurrentFiles = try {
+            current != null && (current.listFiles()?.isNotEmpty() == true)
+        } catch (t: Throwable) {
+            false
+        }
+        if (!hasCurrentFiles) {
+            invokeRelocateDownloadDir(target, migrate = false)
+            return
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("切换下载目录")
+            .setMessage(
+                "新目录：\n${target.absolutePath}\n\n" +
+                    "“迁移并切换”会把当前下载、封面和在线阅读缓存移动到新目录，" +
+                    "完成后自动更新书架。"
+            )
+            .setPositiveButton("迁移并切换") { _, _ ->
+                invokeRelocateDownloadDir(target, migrate = true)
+            }
+            .setNeutralButton("仅切换") { _, _ ->
+                invokeRelocateDownloadDir(target, migrate = false)
+            }
+            .setNegativeButton("取消") { _, _ ->
+                postToJs(
+                    JSONObject().put("kind", "downloadDirCancelled").toString()
+                )
+            }
+            .create()
+        dialog.setOnCancelListener {
+            postToJs(JSONObject().put("kind", "downloadDirCancelled").toString())
+        }
+        dialog.show()
+    }
+
+    private fun invokeRelocateDownloadDir(
+        target: File,
+        migrate: Boolean,
+        openAfter: Boolean = false
+    ) {
+        if (!relocationInFlight.compareAndSet(false, true)) {
+            postToJs(
+                JSONObject()
+                    .put("kind", "downloadDirBusy")
+                    .put("message", "正在迁移已有下载，请稍候")
+                    .toString()
+            )
+            return
+        }
+        cancelPdfRender(-1)
+        openAfterRelocate = openAfter
+        postToJs(
+            JSONObject()
+                .put("kind", "downloadDirChanging")
+                .put("path", target.absolutePath)
+                .put("message", if (migrate) "正在迁移已有下载…" else "正在切换下载目录…")
+                .toString()
+        )
+        Thread {
+            try {
+                val module = bridge
+                    ?: throw IllegalStateException("Python 尚未初始化，请稍后重试")
+                module.callAttr(
+                    "relocate_download_dir", target.absolutePath, migrate
+                )
+                val changed = target.canonicalFile
+                if (!changed.isDirectory) {
+                    throw IllegalStateException("切换后的下载目录不存在")
+                }
+                downloadDir = changed
+                val persisted = getSharedPreferences(
+                    PREFS_SETTINGS, MODE_PRIVATE
+                ).edit()
+                    .putString(PREF_DOWNLOAD_DIR, changed.absolutePath)
+                    .commit()
+                if (!persisted) {
+                    throw IllegalStateException("无法保存下载目录设置")
+                }
+                if (migrate) {
+                    try {
+                        module.callAttr("finalize_download_dir_relocation")
+                    } catch (finalizeError: Throwable) {
+                        // 新目录已经生效；旧副本清理失败时保留现场，启动后会续清。
+                        Log.w(
+                            TAG,
+                            "finalize download dir relocation failed",
+                            finalizeError
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                openAfterRelocate = false
+                Log.e(TAG, "relocate download dir failed", t)
+                emitDownloadDirError(t.message ?: "更改下载目录失败，请稍后重试")
+            } finally {
+                relocationInFlight.set(false)
+            }
+        }.start()
+    }
+
+    private fun emitDownloadDirError(message: String) {
+        postToJs(
+            JSONObject()
+                .put("kind", "downloadDirError")
+                .put("message", message)
+                .toString()
+        )
     }
 
     private fun launchMigrationFolderPicker() {
@@ -835,9 +1484,84 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_LEGACY_OPEN_PUBLIC) {
+            if (grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            ) {
+                migrateAndOpenPublicDownloadFolder()
+            } else {
+                emitDownloadDirError(
+                    "未授予存储权限，无法打开系统下载文件夹"
+                )
+            }
+            return
+        }
+        if (requestCode != REQUEST_CODE_LEGACY_STORAGE) return
+        if (grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        ) {
+            launchDownloadFolderPicker()
+        } else {
+            emitDownloadDirError("未授予存储权限，无法选择公共下载目录")
+        }
+    }
+
     @Deprecated("Uses the platform activity result callback for folder picking")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_CODE_OPEN_PUBLIC_DOWNLOAD) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                Environment.isExternalStorageManager()
+            ) {
+                migrateAndOpenPublicDownloadFolder()
+            } else {
+                emitDownloadDirError(
+                    "未授予“所有文件访问”权限，无法打开系统下载文件夹"
+                )
+            }
+            return
+        }
+        if (requestCode == REQUEST_CODE_ALL_FILES_ACCESS) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                Environment.isExternalStorageManager()
+            ) {
+                launchDownloadFolderPicker()
+            } else {
+                emitDownloadDirError("未授予“所有文件访问”权限，无法使用公共下载目录")
+            }
+            return
+        }
+        if (requestCode == REQUEST_CODE_DOWNLOAD_TREE) {
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                postToJs(
+                    JSONObject().put("kind", "downloadDirCancelled").toString()
+                )
+                return
+            }
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (ignored: Throwable) {
+                // 本应用使用已授权路径对应的 File 对象，不依赖 URI 会话。
+            }
+            val target = resolveTreeDirectory(uri)
+            if (target == null) {
+                emitDownloadDirError("只能选择本机存储中的文件夹，不支持网盘或系统虚拟目录")
+            } else {
+                confirmDownloadDirectory(target)
+            }
+            return
+        }
         if (requestCode != REQUEST_CODE_MIGRATE_TREE) return
         val treeUri = data?.data
         if (resultCode != Activity.RESULT_OK || treeUri == null) {
@@ -1151,9 +1875,11 @@ class MainActivity : AppCompatActivity() {
      *   2. 原样转发给 JS
      */
     private fun onPythonEvent(json: String) {
+        var evKind = ""
         try {
             val ev = JSONObject(json)
-            when (ev.optString("kind")) {
+            evKind = ev.optString("kind")
+            when (evKind) {
                 "downloadStarted" -> {
                     notifRunning = true
                     lastNotifAt = 0L
@@ -1192,6 +1918,43 @@ class MainActivity : AppCompatActivity() {
                     notifRunning = false
                     DownloadService.stop(this)
                 }
+                "downloadDirChanged" -> {
+                    val path = ev.optString("path", "").trim()
+                    var changedDir: File? = null
+                    if (path.isNotEmpty()) {
+                        try {
+                            val changed = File(path).canonicalFile
+                            if (changed.isDirectory) {
+                                downloadDir = changed
+                                changedDir = changed
+                                getSharedPreferences(
+                                    PREFS_SETTINGS, MODE_PRIVATE
+                                ).edit()
+                                    .putString(
+                                        PREF_DOWNLOAD_DIR,
+                                        changed.absolutePath
+                                    )
+                                    .apply()
+                            }
+                        } catch (ignore: Throwable) {
+                            // Python 已返回明确结果；路径异常时保留旧目录。
+                        }
+                    }
+                    val shouldOpen = openAfterRelocate
+                    openAfterRelocate = false
+                    changedDir?.let { target ->
+                        if (!shouldOpen) return@let
+                        main.post {
+                            if (!openFolderWithSystem(target)) {
+                                Toast.makeText(
+                                    this,
+                                    "系统文件管理器无法打开该目录",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                }
                 "openFile" -> {
                     // 其他格式仍交给系统应用
                     openWithSystem(ev.optString("path"))
@@ -1213,6 +1976,14 @@ class MainActivity : AppCompatActivity() {
             // 事件格式异常不能影响 JS 收到原始消息
         }
         postToJs(json)
+        if (evKind == "ready" && downloadDirWarning.isNotEmpty()) {
+            postToJs(
+                JSONObject()
+                    .put("kind", "downloadDirWarning")
+                    .put("message", downloadDirWarning)
+                    .toString()
+            )
+        }
     }
 
     /**

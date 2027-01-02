@@ -45,7 +45,7 @@ JM-Aimlabs-Android/
 | `java/com/jmcomic/gui/DownloadService.kt` | 下载期间保活的前台服务 |
 | `java/com/jmcomic/gui/ImageDecodeBridge.kt` | 使用系统能力解码 WebP 的桥接 |
 | `java/com/jmcomic/gui/AppLock.kt` | 应用启动锁相关能力 |
-| `java/com/jmcomic/gui/SessionVault.kt` | 基于 Android Keystore 的会话存储 |
+| `java/com/jmcomic/gui/SessionVault.kt` | 基于 Android Keystore 的会话与 API Key 安全存储 |
 | `python/android_bridge.py` | 持有业务内核并转换 JSON action/event 的协议层 |
 | `res/` | 应用图标、颜色、主题、字符串与文件访问配置 |
 
@@ -66,6 +66,7 @@ JM-Aimlabs-Android/
 | `jm_recommend.py` | 推荐去重、封面哈希与每日轮换 |
 | `jm_pagination.py` | 分页状态与边界处理 |
 | `jm_ai_search.py` | 本地自然语言语义检索 |
+| `jm_ai_agent.py` | 可选兼容接口模型的多轮只读检索与详情校验 |
 
 平台差异通过参数和回调注入。通用搜索、下载、账号、书架或推荐逻辑应优先修改
 `core/`，不要复制到 WebView 或 Kotlin 层。
@@ -110,7 +111,8 @@ Python 事件 → PyEmitter → window.jmOnEvent(json) → app.js 更新界面
 
 ### `docs/`
 
-`docs/assets/` 保存仓库横幅与界面截图，本文件说明源码组织。构建步骤与依赖注入
+`docs/assets/` 保存仓库横幅与界面截图，`docs/releases/` 保存版本更新说明，
+本文件说明源码组织。构建步骤与依赖注入
 见 [`DEVELOPING.md`](../DEVELOPING.md)，Android 架构和排错见
 [`android/README.md`](../android/README.md)。
 

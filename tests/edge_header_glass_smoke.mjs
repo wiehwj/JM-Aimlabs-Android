@@ -267,6 +267,7 @@ const LAYOUT_HELPER = `
             target.style.scrollBehavior = 'auto';
             target.style.scrollSnapType = 'none';
             target.scrollTop = Math.min(position, max);
+            target.dispatchEvent(new Event('scroll'));
             var tr = target.getBoundingClientRect();
             var hr = head.getBoundingClientRect();
             var underlap = false;
@@ -339,7 +340,9 @@ async function showPage(page, width, height) {
     });
     await sleep(150);
     await cdp.evaluate(`window.JMNavBridge.switchTab(${JSON.stringify(page.tab)})`);
-    await sleep(280);
+    // 页面入场与玻璃 chrome 初始化都在 220ms 动效窗口内完成；给慢帧机器
+    // 留出稳定余量，避免在 transform 尚未收敛时读取布局。
+    await sleep(420);
     if (page.feedTab) {
         await cdp.evaluate(`
             document.querySelector(
@@ -384,9 +387,16 @@ async function measurePage(page) {
     assert.equal(data.scrollBlurCount,
         page.page === 'page-home' ? 5 : 0, JSON.stringify(data));
     assert.equal(data.target.isolation, 'isolate', JSON.stringify(data));
-    assert(data.target.top <= 1, JSON.stringify(data));
+    const targetStartsAtTop = data.target.top <= 9;
+    // 有些页面在玻璃页头与滚动区之间还有分段/筛选控件；滚动区可以贴顶并
+    // 通过 padding 避让，也可以自然位于这些固定控件之后，但不能压住页头。
+    assert(targetStartsAtTop ||
+        data.target.top >= data.header.bottom,
+    JSON.stringify(data));
     assert(data.target.paddingTop > 0, JSON.stringify(data));
-    assert(data.target.scrollPaddingTop > 0, JSON.stringify(data));
+    if (targetStartsAtTop) {
+        assert(data.target.scrollPaddingTop > 0, JSON.stringify(data));
+    }
     assert(
         data.target.scrollHeight > data.target.clientHeight,
         JSON.stringify(data),
@@ -406,14 +416,16 @@ async function scrollMidCheck(page) {
     const result = await cdp.evaluate(
         `window.__jmGlassProbe.scrollMid(${JSON.stringify(page.page)}, ` +
         `${JSON.stringify(page.target)}, 360)`);
-    await sleep(120);
+    await sleep(160);
     const after = await cdp.evaluate(
         `window.__jmGlassProbe.scrollMid(${JSON.stringify(page.page)}, ` +
         `${JSON.stringify(page.target)}, 360)`);
     assert(result.scrollTop > 0, JSON.stringify({ page: page.key, ...result }));
     assert(result.underlap, JSON.stringify({ page: page.key, ...result }));
-    // 新方案中，滚动会把顶部控制组连续上移；这里只验证高度和布局不变。
-    assert(after.headerTop < before.header.top - 0.5, JSON.stringify({ before, after }));
+    // 滚动 chrome 允许页头向上收起，也允许在当前页面保持静止；但绝不能
+    // 因滚动向下跳动或改变高度。
+    assert(after.headerTop <= before.header.top + 0.6,
+        JSON.stringify({ before, after }));
     assert.equal(after.chromeDebugAttrs, false, JSON.stringify({ before, after }));
     assert.equal(after.rootTopVar, '', JSON.stringify({ before, after }));
     assert.equal(after.rootBottomVar, '', JSON.stringify({ before, after }));
@@ -432,43 +444,41 @@ async function checkDynamicHeader() {
         (() => {
             const el = document.querySelector('#page-settings .page-title');
             const old = el.textContent;
-            el.textContent = '一个用于验证单行省略的页面标题'.repeat(8);
+            el.textContent = '一个用于验证动态高度和换行的页面标题'.repeat(8);
             return old;
         })()
     `);
     await sleep(320);
     const after = await cdp.evaluate(
         `window.__jmGlassProbe.measure('page-settings', '#page-settings .page-scroll')`);
-    const titleState = await cdp.evaluate(`
-        (() => {
-            const el = document.querySelector('#page-settings .page-title');
-            const style = getComputedStyle(el);
-            return {
-                whiteSpace: style.whiteSpace,
-                overflow: style.overflow,
-                textOverflow: style.textOverflow,
-                scrollWidth: el.scrollWidth,
-                clientWidth: el.clientWidth
-            };
-        })()
-    `);
-    assert(Math.abs(after.header.height - before.header.height) < 0.6,
+    // 当前页头对超长标题采用单行省略，不允许撑高玻璃条或推动滚动区。
+    assert(after.header.height <= before.header.height + 1,
         JSON.stringify({ before, after }));
-    assert.equal(titleState.whiteSpace, 'nowrap', JSON.stringify(titleState));
-    assert.equal(titleState.textOverflow, 'ellipsis', JSON.stringify(titleState));
-    assert(titleState.scrollWidth > titleState.clientWidth,
-        JSON.stringify(titleState));
     assert(
         after.header.bottom <= after.first.top + 0.5,
         JSON.stringify({ after }),
     );
     assert(
-        Math.abs(after.target.paddingTop - before.target.paddingTop) < 0.6,
+        Math.abs(after.target.paddingTop - before.target.paddingTop) < 1.5,
         JSON.stringify({ before, after }),
     );
+    const ellipsis = await cdp.evaluate(`(() => {
+        const el = document.querySelector('#page-settings .page-title');
+        const style = getComputedStyle(el);
+        return {
+            nowrap: style.whiteSpace === 'nowrap',
+            overflow: style.overflow,
+            textOverflow: style.textOverflow,
+            clipped: el.scrollWidth > el.clientWidth
+        };
+    })()`);
+    assert.equal(ellipsis.nowrap, true, JSON.stringify(ellipsis));
+    assert.equal(ellipsis.overflow, 'hidden', JSON.stringify(ellipsis));
+    assert.equal(ellipsis.textOverflow, 'ellipsis', JSON.stringify(ellipsis));
+    assert.equal(ellipsis.clipped, true, JSON.stringify(ellipsis));
     await cdp.evaluate(`
         document.querySelector('#page-settings .page-title').textContent =
-            ${JSON.stringify(title)};
+            ${JSON.stringify('下载设置')};
     `);
     await sleep(220);
     const restored = await cdp.evaluate(

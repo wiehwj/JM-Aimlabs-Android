@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    FileProvider 可共享的路径。
-    下载目录固定为 Context.getExternalFilesDir(null)/JMComic，
-    对应 external-files-path 的 path="JMComic/"。
--->
+<!-- FileProvider 只负责把应用主动选中的单个文件临时授权给系统阅读器。 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-files-path name="jmcomic" path="JMComic/" />
+    <external-path name="shared_downloads" path="." />
 </paths>

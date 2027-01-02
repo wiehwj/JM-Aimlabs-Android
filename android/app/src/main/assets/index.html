@@ -5,7 +5,7 @@
     <meta http-equiv="Content-Security-Policy"
           content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://jmcomic.local; connect-src 'self' https://jmcomic.local; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
     <meta name="viewport"
-          content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+          content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0D1210">
     <title>JM-Aimlabs</title>
     <link rel="stylesheet" href="style.css">
@@ -546,6 +546,52 @@
             </div>
         </header>
         <div class="page-scroll">
+            <div class="library-tools" aria-label="书架搜索和筛选">
+                <div class="library-search-row">
+                    <input id="lib-search" type="search"
+                           placeholder="搜索书名、作者、标签或 JM 号"
+                           autocomplete="off" aria-label="搜索书架">
+                    <button id="btn-lib-clear-search" class="btn small ghost"
+                            type="button">清空</button>
+                </div>
+                <div id="lib-status-filters" class="chip-row filter-scroll"
+                     role="group" aria-label="阅读状态筛选">
+                    <button type="button" class="chip active"
+                            data-lib-status="all">全部</button>
+                    <button type="button" class="chip"
+                            data-lib-status="unread">未读</button>
+                    <button type="button" class="chip"
+                            data-lib-status="reading">在读</button>
+                    <button type="button" class="chip"
+                            data-lib-status="completed">已读完</button>
+                    <button type="button" class="chip"
+                            data-lib-status="favorite">已收藏</button>
+                </div>
+                <div class="library-filter-grid">
+                    <div class="field">
+                        <label for="lib-format">格式</label>
+                        <select id="lib-format">
+                            <option value="all">全部格式</option>
+                            <option value="folder">图片文件夹</option>
+                            <option value="online">在线阅读缓存</option>
+                            <option value="pdf">PDF</option>
+                            <option value="zip">ZIP</option>
+                            <option value="long">长图</option>
+                            <option value="pdf+zip">PDF + ZIP</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="lib-sort">排序</label>
+                        <select id="lib-sort">
+                            <option value="recent">最近添加</option>
+                            <option value="lastRead">最近阅读</option>
+                            <option value="title">按标题</option>
+                            <option value="size">从大到小</option>
+                            <option value="progress">阅读进度</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
             <div id="lib-info" class="info-line">正在读取书架…</div>
             <div id="library-list" class="lib-list">
                 <div class="empty">暂无已下载的本子。下载完成后会自动出现在这里。</div>
@@ -616,16 +662,16 @@
                 <button id="btn-oracle-clear" class="btn small ghost">清空</button>
             </div>
         </header>
-        <!-- 结果工具条放在滚动区外：不吸顶、不遮挡结果行，
-             始终位于头部下方，滚多远都能点。 -->
+        <!-- 结果工具条随滚动上移，到顶部安全区后停住；
+             不隐藏，滚多远都能点。 -->
         <div id="oracle-result-tools" class="oracle-result-tools hidden">
             <button id="btn-oracle-results-toggle"
                     class="btn small ghost">折叠结果</button>
             <button id="btn-oracle-top"
                     class="btn small ghost">回到顶端</button>
         </div>
-        <!-- 对话与结果在同一个滚动区里；输入框固定在底部，
-             不再让气泡被拉满整屏（旧版大面积留白的根因）。 -->
+        <!-- 对话与结果一直延伸到底部；输入条悬浮在滚动层上方，
+             内容可从玻璃胶囊后方经过，只有输入与发送控件接收操作。 -->
         <div class="page-scroll oracle-scroll">
             <div id="oracle-chat" class="oracle-chat">
                 <div class="oracle-msg ai">
@@ -841,8 +887,13 @@
                 <h2 class="well-title">基础设置</h2>
                 <div class="field">
                     <label>下载目录</label>
-                    <input id="cfg-dir" type="text" readonly>
-                    <p class="hint">Android 版固定为应用专属目录（无需存储权限）</p>
+                    <div class="dir-picker-row">
+                        <input id="cfg-dir" type="text" readonly
+                               aria-label="当前下载目录">
+                        <button id="btn-choose-dir" class="btn small soft"
+                                type="button">选择目录</button>
+                    </div>
+                    <p class="hint">可改到系统“下载”等本机文件夹；切换时可移动已有内容。首次选择公共目录需授予“所有文件访问”权限。</p>
                 </div>
                 <div class="field">
                     <label for="cfg-export">保存格式</label>
@@ -941,6 +992,39 @@
                     <input id="cfg-retry" type="number" min="0" max="10" value="3"
                            inputmode="numeric">
                 </div>
+            </div>
+
+            <div class="well">
+                <h2 class="well-title">本子之神 Agent</h2>
+                <p class="hint">支持 OpenAI Chat Completions 兼容接口。配置后由模型多轮搜索、核对详情标签并排除冲突；不配置时自动使用本地严格检索。</p>
+                <p class="hint">OpenAI 可直接使用默认地址与模型；DeepSeek 等兼容服务请填写对应地址和模型。</p>
+                <div class="field">
+                    <label for="cfg-agent-base">API 地址</label>
+                    <input id="cfg-agent-base" type="text" inputmode="url"
+                           autocomplete="off"
+                           placeholder="https://api.openai.com/v1">
+                    <p class="hint">填写接口根地址或完整的 /chat/completions 地址。</p>
+                </div>
+                <div class="field">
+                    <label for="cfg-agent-model">模型</label>
+                    <input id="cfg-agent-model" type="text" autocomplete="off"
+                           list="cfg-agent-models"
+                           placeholder="gpt-4.1-mini">
+                    <datalist id="cfg-agent-models"></datalist>
+                </div>
+                <div class="field">
+                    <label for="cfg-agent-key">API Key</label>
+                    <input id="cfg-agent-key" type="password"
+                           autocomplete="new-password"
+                           placeholder="输入后保存，不会显示已保存内容">
+                    <p id="cfg-agent-key-state" class="hint">尚未保存 API Key；仅保存在本机安全存储。</p>
+                </div>
+                <button id="btn-agent-save"
+                        class="btn primary block" type="button">保存 API 配置</button>
+                <button id="btn-agent-model-detect"
+                        class="btn soft block" type="button">识别模型</button>
+                <button id="btn-agent-key-clear"
+                        class="btn soft block" type="button">清除 API Key</button>
             </div>
 
             <div class="well">
@@ -1108,8 +1192,29 @@
 
             <div class="well">
                 <h2 class="well-title">存储与缓存</h2>
-                <p class="hint">在线阅读会把章节图片缓存到应用目录；阅读长图 / PDF / ZIP 也会生成本地缓存。清除缓存不影响已下载的本子。</p>
+                <p class="hint">分析下载内容、封面与阅读缓存占用，并先预览再清理重复文件。被书架引用的文件不会进入清理候选。</p>
                 <div id="cache-size" class="info-line">正在统计缓存…</div>
+                <button id="btn-storage-report" class="btn primary block"
+                        type="button">分析存储与重复项</button>
+                <div id="storage-report" class="storage-report hidden"
+                     aria-live="polite">
+                    <div id="storage-disk-summary" class="storage-disk-summary"></div>
+                    <div id="storage-categories" class="storage-categories"></div>
+                    <div class="storage-candidates-head">
+                        <div>
+                            <h3>可清理项目</h3>
+                            <p id="storage-candidate-summary" class="hint"></p>
+                        </div>
+                        <button id="btn-storage-select-all"
+                                class="btn small ghost"
+                                type="button">全选</button>
+                    </div>
+                    <div id="storage-candidates"
+                         class="storage-candidates"></div>
+                    <button id="btn-storage-clean"
+                            class="btn danger block"
+                            type="button" disabled>清理选中</button>
+                </div>
                 <button id="btn-clear-cache" class="btn soft block">清除阅读缓存</button>
             </div>
 
@@ -1533,11 +1638,17 @@
         <div class="gallery-actions">
             <button id="gallery-chapter-prev" class="btn small ghost hidden">上一章</button>
             <button id="gallery-chapter-next" class="btn small soft hidden">下一章</button>
+            <button id="gallery-settings-open" class="btn small ghost"
+                    type="button" aria-expanded="false"
+                    aria-controls="reader-settings-panel">显示</button>
             <button id="gallery-close" class="btn small ghost">关闭</button>
         </div>
     </header>
     <div class="gallery-stage">
-        <img id="gallery-img" alt="本子页面">
+        <div id="gallery-pages" class="gallery-pages single">
+            <img id="gallery-img" alt="本子页面">
+            <img id="gallery-img-b" class="hidden" alt="本子第二页">
+        </div>
         <div id="gallery-scroll" class="gallery-scroll hidden"></div>
         <div id="gallery-loading" class="gallery-loading">
             <div class="spinner" aria-hidden="true"></div>
@@ -1558,16 +1669,108 @@
         <span id="gallery-ind" class="page-ind">1 / 1</span>
         <button id="gallery-next" class="btn ghost">下一页</button>
     </footer>
+
+    <div id="reader-settings-sheet"
+         class="reader-settings-sheet hidden"
+         aria-hidden="true">
+        <div id="reader-settings-scrim"
+             class="reader-settings-scrim"></div>
+        <section id="reader-settings-panel"
+                 class="reader-settings-panel"
+                 role="dialog" aria-modal="true"
+                 aria-labelledby="reader-settings-title"
+                 tabindex="-1">
+            <header class="reader-settings-head">
+                <div>
+                    <h2 id="reader-settings-title">阅读显示</h2>
+                    <p class="hint">设置会随阅读器保留，退出时恢复系统亮度与屏幕方向。</p>
+                </div>
+                <button id="reader-settings-close"
+                        class="btn small ghost"
+                        type="button">完成</button>
+            </header>
+            <div class="reader-settings-body">
+                <div class="reader-setting-group">
+                    <span class="reader-setting-label">页面布局</span>
+                    <div id="reader-layout-options" class="seg"
+                         role="group" aria-label="页面布局">
+                        <button type="button" class="seg-btn active"
+                                data-reader-layout="single">单页</button>
+                        <button type="button" class="seg-btn"
+                                data-reader-layout="dual">双页</button>
+                    </div>
+                </div>
+                <div class="reader-setting-group">
+                    <span class="reader-setting-label">翻页方向</span>
+                    <div id="reader-direction-options" class="seg"
+                         role="group" aria-label="翻页方向">
+                        <button type="button" class="seg-btn active"
+                                data-reader-rtl="false">从左到右</button>
+                        <button type="button" class="seg-btn"
+                                data-reader-rtl="true">从右到左</button>
+                    </div>
+                </div>
+                <div class="reader-setting-group">
+                    <span class="reader-setting-label">屏幕方向</span>
+                    <div id="reader-orientation-options" class="seg"
+                         role="group" aria-label="屏幕方向">
+                        <button type="button" class="seg-btn active"
+                                data-reader-orientation="auto">跟随系统</button>
+                        <button type="button" class="seg-btn"
+                                data-reader-orientation="portrait">竖屏</button>
+                        <button type="button" class="seg-btn"
+                                data-reader-orientation="landscape">横屏</button>
+                    </div>
+                </div>
+                <div class="reader-setting-group">
+                    <div class="reader-setting-row">
+                        <span class="reader-setting-label">阅读亮度</span>
+                        <span id="reader-brightness-value"
+                              class="reader-setting-value">跟随系统</span>
+                    </div>
+                    <input id="reader-brightness" class="reader-brightness"
+                           type="range" min="5" max="100" step="1"
+                           value="70" aria-label="阅读亮度">
+                    <button id="btn-reader-brightness-system"
+                            class="btn small soft"
+                            type="button">恢复跟随系统</button>
+                </div>
+                <label class="switch reader-volume-switch">
+                    <input id="reader-volume-keys" type="checkbox" checked>
+                    <span class="track" aria-hidden="true"></span>
+                    <span class="switch-text">音量键翻页（上=上一页，下=下一页）</span>
+                </label>
+            </div>
+        </section>
+    </div>
 </div>
 
 <!-- ================= 确认弹窗 ================= -->
-<div id="modal" class="modal hidden">
-    <div class="modal-box">
+<div id="modal" class="modal hidden" aria-hidden="true">
+    <div id="modal-box" class="modal-box" role="dialog"
+         aria-modal="true" aria-label="确认操作" tabindex="-1">
         <div id="modal-text" class="modal-text"></div>
         <div class="row modal-btns">
             <button id="modal-cancel" class="btn ghost">取消</button>
             <button id="modal-ok" class="btn danger">确定删除</button>
         </div>
+    </div>
+</div>
+
+<!-- ================= 下载目录浏览 ================= -->
+<div id="folder-browser" class="folder-browser hidden" aria-hidden="true"
+     role="dialog" aria-modal="true" aria-labelledby="folder-title"
+     tabindex="-1">
+    <header class="folder-head">
+        <button id="btn-folder-back" class="btn small ghost" type="button">返回</button>
+        <div class="folder-head-copy">
+            <h1 id="folder-title" class="folder-title">下载目录</h1>
+            <span id="folder-count" class="folder-count"></span>
+        </div>
+    </header>
+    <div class="folder-body">
+        <div id="folder-path" class="folder-path"></div>
+        <div id="folder-list" class="folder-list"></div>
     </div>
 </div>
 

@@ -32,6 +32,16 @@
         openSeq: 0, actionItem: null, sheetOpen: false,
         sheetReturnFocus: null, sheetTimer: 0, sheetOpenedAt: 0
     };
+    var libraryFilterState = {
+        query: '', status: 'all', format: 'all', sort: 'recent'
+    };
+    var storageState = {
+        report: null, checked: {}, busy: false, loaded: false
+    };
+    var folderBrowserState = {
+        open: false, relativePath: '', parentPath: '', path: '', entries: []
+    };
+    var downloadDirBusy = false;
     var migrationState = { busy: false };
     var favoritesState = { items: [] };
     var historyState = {
@@ -39,10 +49,11 @@
     };
     var feedState = {
         items: [], loading: false, seq: 0, done: false, initialized: false,
-        activeId: '', observer: null, pendingReset: false,
-        scrollTop: 0,
+        activeId: '', activeKey: '', observer: null, pendingReset: false,
+        scrollTop: 0, keySeq: 0,
         interest: {}, suppressInterestToast: {}
     };
+    var FEED_MAX_CARDS = 80;
     var feedHubState = {
         tab: 'feed',
         latest: {
@@ -86,7 +97,8 @@
     };
     var oracleState = {
         busy: false, items: [], resultCount: 0, resultsCollapsed: false,
-        thinkEl: null, thinkTimer: null, thinkStart: 0
+        thinkEl: null, thinkTimer: null, thinkStart: 0,
+        apiConfigured: false, apiKeyStored: false
     };
     var detailState = {
         id: '', fromTab: 'ranking', data: null, favorite: false, seq: 0,
@@ -122,9 +134,16 @@
         pendingJumpIndex: null, jumpTimer: null, pageErrorLogCount: 0,
         restoreUntil: 0, programmaticScrollAt: 0
     };
+    var readerSettingsState = {
+        open: false, returnFocus: null, openTimer: 0, inertState: []
+    };
+    var readerSettingsPersistTimer = 0;
     var onlineSeq = 0;
     var pickerState = { overlay: null };
     var modalConfirmAction = null;   // 通用确认弹窗的 OK 回调（如「不感兴趣」）
+    var modalReturnFocus = null;
+    var folderReturnFocus = null;
+    var inertReturnState = [];
     var homeInterestState = {
         open: false, item: null, returnFocus: null, closeTimer: 0,
         openedAt: 0, step: 'main', tagsSeq: 0,
@@ -175,7 +194,12 @@
         bottom: ['home', 'download', 'library', 'feed', 'profile'],
         quick: ['download', 'library', 'ranking', 'all'],
         readerMode: 'both',
-        longScroll: true
+        longScroll: true,
+        readerLayout: 'single',
+        readerRtl: false,
+        readerBrightness: -1,
+        readerOrientation: 'auto',
+        readerVolumeKeys: true
     };
 
     function sanitizeNavList(list, choices, fixed, aliases) {
@@ -282,6 +306,7 @@
         if (rm) { rm.value = navConfig.readerMode; }
         var ls = $('cfg-long-scroll');
         if (ls) { ls.checked = !!navConfig.longScroll; }
+        syncReaderSettingsControls();
         refreshAllPickers();
     }
 
@@ -478,6 +503,243 @@
         if (el) { el.textContent = '已清除 ' + fmtBytes(ev.bytes) + ' 阅读缓存'; }
         toast('已清除 ' + fmtBytes(ev.bytes) + ' 阅读缓存');
         refreshCacheInfo();
+    }
+
+    function storageCandidateIds() {
+        var report = storageState.report;
+        return ((report && report.candidates) || []).map(function (item) {
+            return String(item.id || '');
+        }).filter(Boolean);
+    }
+
+    function storageSelectedIds() {
+        return storageCandidateIds().filter(function (id) {
+            return !!storageState.checked[id];
+        });
+    }
+
+    function storageSelectedBytes() {
+        var wanted = {};
+        storageSelectedIds().forEach(function (id) { wanted[id] = true; });
+        return ((storageState.report && storageState.report.candidates) || [])
+            .reduce(function (total, item) {
+                return total + (wanted[String(item.id || '')] ?
+                    (Number(item.bytes) || 0) : 0);
+            }, 0);
+    }
+
+    function refreshStorageSelectionUI() {
+        var ids = storageCandidateIds();
+        var selected = storageSelectedIds();
+        var clean = $('btn-storage-clean');
+        if (clean) {
+            clean.disabled = storageState.busy || selected.length === 0;
+            clean.textContent = selected.length ?
+                ('清理选中（' + selected.length + ' 项 · ' +
+                    fmtBytes(storageSelectedBytes()) + '）') :
+                '清理选中';
+        }
+        var selectAll = $('btn-storage-select-all');
+        if (selectAll) {
+            selectAll.disabled = storageState.busy || ids.length === 0;
+            selectAll.textContent = ids.length && selected.length === ids.length ?
+                '取消全选' : '全选';
+        }
+        Array.prototype.forEach.call(
+            document.querySelectorAll('#storage-candidates .storage-candidate'),
+            function (row) {
+                var id = row.dataset.candidateId || '';
+                var on = !!storageState.checked[id];
+                row.classList.toggle('checked', on);
+                var input = row.querySelector('input[type="checkbox"]');
+                if (input) { input.checked = on; }
+            }
+        );
+    }
+
+    function renderStorageReport(report) {
+        storageState.report = report || null;
+        storageState.loaded = true;
+        var valid = {};
+        storageCandidateIds().forEach(function (id) { valid[id] = true; });
+        Object.keys(storageState.checked).forEach(function (id) {
+            if (!valid[id]) { delete storageState.checked[id]; }
+        });
+        var box = $('storage-report');
+        if (!box) { return; }
+        if (!report) {
+            box.classList.add('hidden');
+            return;
+        }
+        box.classList.remove('hidden');
+        var disk = $('storage-disk-summary');
+        if (disk) {
+            var parts = [
+                '下载内容 ' + fmtBytes(report.downloadBytes),
+                '封面与阅读缓存 ' + fmtBytes(report.cacheBytes),
+                '合计 ' + fmtBytes(report.totalBytes)
+            ];
+            if (Number(report.deviceFreeBytes) > 0) {
+                parts.push('设备剩余 ' + fmtBytes(report.deviceFreeBytes));
+            }
+            disk.textContent = parts.join(' · ');
+        }
+        var categories = $('storage-categories');
+        if (categories) {
+            categories.innerHTML = '';
+            (report.categories || []).forEach(function (item) {
+                if (!(Number(item.bytes) > 0 || Number(item.files) > 0)) {
+                    return;
+                }
+                var card = document.createElement('div');
+                card.className = 'storage-category';
+                var label = document.createElement('span');
+                label.textContent = item.label || item.key || '其他';
+                var size = document.createElement('strong');
+                size.textContent = fmtBytes(item.bytes);
+                var count = document.createElement('small');
+                count.textContent = (Number(item.files) || 0) + ' 个文件';
+                card.appendChild(label);
+                card.appendChild(size);
+                card.appendChild(count);
+                categories.appendChild(card);
+            });
+            if (!categories.children.length) {
+                var empty = document.createElement('div');
+                empty.className = 'storage-empty';
+                empty.textContent = '当前下载目录没有可统计的文件。';
+                categories.appendChild(empty);
+            }
+        }
+        var summary = $('storage-candidate-summary');
+        if (summary) {
+            var count = Number(report.candidateCount) || 0;
+            summary.textContent = count ?
+                ('发现 ' + count + ' 项，预计可释放 ' +
+                    fmtBytes(report.candidateBytes) +
+                    (report.truncated ? '；列表仅显示前 240 项' : '')) :
+                '没有发现精确重复文件或未被书架引用的孤立缓存';
+        }
+        var list = $('storage-candidates');
+        if (list) {
+            list.innerHTML = '';
+            (report.candidates || []).forEach(function (item) {
+                var id = String(item.id || '');
+                var row = document.createElement('label');
+                row.className = 'storage-candidate';
+                row.dataset.candidateId = id;
+                var input = document.createElement('input');
+                input.type = 'checkbox';
+                input.checked = !!storageState.checked[id];
+                input.addEventListener('change', function () {
+                    if (this.checked) {
+                        storageState.checked[id] = true;
+                    } else {
+                        delete storageState.checked[id];
+                    }
+                    refreshStorageSelectionUI();
+                });
+                var main = document.createElement('span');
+                main.className = 'storage-candidate-main';
+                var title = document.createElement('span');
+                title.className = 'storage-candidate-title';
+                title.textContent = item.title || '可清理项目';
+                var detail = document.createElement('span');
+                detail.className = 'storage-candidate-detail';
+                detail.textContent = item.detail || '';
+                main.appendChild(title);
+                main.appendChild(detail);
+                var size = document.createElement('span');
+                size.className = 'storage-candidate-size';
+                size.textContent = fmtBytes(item.bytes);
+                row.appendChild(input);
+                row.appendChild(main);
+                row.appendChild(size);
+                list.appendChild(row);
+            });
+            if (!list.children.length) {
+                var none = document.createElement('div');
+                none.className = 'storage-empty';
+                none.textContent = '当前没有可清理的重复文件或孤立缓存。';
+                list.appendChild(none);
+            }
+        }
+        refreshStorageSelectionUI();
+    }
+
+    function requestStorageReport() {
+        if (storageState.busy) { return; }
+        storageState.busy = true;
+        var button = $('btn-storage-report');
+        if (button) {
+            button.disabled = true;
+            button.textContent = '正在分析存储…';
+        }
+        callNative({ action: 'storageReport' });
+    }
+
+    function setStorageBusy(busy) {
+        storageState.busy = !!busy;
+        var button = $('btn-storage-report');
+        if (button) {
+            button.disabled = !!busy;
+            button.textContent = busy ? '正在分析存储…' : '重新分析存储与重复项';
+        }
+        refreshStorageSelectionUI();
+    }
+
+    function onStorageReport(ev) {
+        setStorageBusy(false);
+        renderStorageReport(ev);
+    }
+
+    function onStorageError(ev) {
+        setStorageBusy(false);
+        var summary = $('storage-candidate-summary');
+        if (summary) {
+            summary.textContent = (ev && ev.message) || '存储操作失败';
+        }
+        toast((ev && ev.message) || '存储操作失败');
+    }
+
+    function toggleAllStorageCandidates() {
+        var ids = storageCandidateIds();
+        if (!ids.length) { return; }
+        var selected = storageSelectedIds();
+        if (selected.length === ids.length) {
+            storageState.checked = {};
+        } else {
+            ids.forEach(function (id) { storageState.checked[id] = true; });
+        }
+        refreshStorageSelectionUI();
+    }
+
+    function askStorageCleanup() {
+        if (storageState.busy) { return; }
+        var ids = storageSelectedIds();
+        if (!ids.length) { toast('请先勾选要清理的项目'); return; }
+        showConfirm(
+            '确定清理选中的 ' + ids.length + ' 项吗？\n\n' +
+            '预计释放 ' + fmtBytes(storageSelectedBytes()) + '。\n' +
+            '重复文件会至少保留一份，仍被书架引用的文件不会被删除。',
+            '确认清理',
+            function () {
+                setStorageBusy(true);
+                callNative({ action: 'storageCleanup', ids: ids });
+            },
+            true
+        );
+    }
+
+    function onStorageCleaned(ev) {
+        setStorageBusy(false);
+        storageState.checked = {};
+        var message = (ev && ev.message) || '存储清理完成';
+        toast(message);
+        if (ev && ev.failures && ev.failures.length) {
+            log(message + '：' + ev.failures.join('；'), 'WARN');
+        }
+        requestStorageReport();
     }
 
     function openSearchPage(query, autoSubmit) {
@@ -782,19 +1044,30 @@
             });
     }
 
-    function activateFeedCard(id) {
+    function activateFeedCard(id, key) {
         var aid = String(id || '');
         if (!aid) { return; }
+        var feedKey = String(key || '');
         feedState.activeId = aid;
+        feedState.activeKey = feedKey;
         Array.prototype.forEach.call(
             document.querySelectorAll('#feed-inner .reel-card'),
             function (card) {
                 card.classList.toggle('feed-current',
-                    String(card.dataset.aid) === aid);
+                    String(card.dataset.aid) === aid &&
+                    (!feedKey || String(card.dataset.feedKey) === feedKey));
             });
         var index = -1;
         for (var i = 0; i < feedState.items.length; i++) {
-            if (String(feedState.items[i].id) === aid) { index = i; break; }
+            if (feedKey) {
+                if (String(feedState.items[i].feedKey) === feedKey) {
+                    index = i;
+                    break;
+                }
+            } else if (String(feedState.items[i].id) === aid) {
+                index = i;
+                break;
+            }
         }
         if (index >= 0) {
             preloadFeedCovers(index);
@@ -824,7 +1097,9 @@
                 best = card;
             }
         });
-        if (best) { activateFeedCard(best.dataset.aid); }
+        if (best) {
+            activateFeedCard(best.dataset.aid, best.dataset.feedKey);
+        }
     }
 
     function ensureFeedObserver() {
@@ -845,7 +1120,8 @@
                 }
             });
             if (best && bestRatio >= 0.5) {
-                activateFeedCard(best.dataset.aid);
+                activateFeedCard(
+                    best.dataset.aid, best.dataset.feedKey);
             }
         }, { root: stage, threshold: [0.25, 0.5, 0.7, 0.9] });
         Array.prototype.forEach.call(
@@ -1019,26 +1295,68 @@
         inner.appendChild(end);
     }
 
-    function appendFeedItems(items) {
+    function trimFeedCards() {
+        var inner = $('feed-inner');
+        if (!inner) { return; }
+        var stage = $('feed-stage');
+        var removedHeight = 0;
+        while (feedState.items.length > FEED_MAX_CARDS) {
+            var old = feedState.items.shift();
+            var cards = inner.querySelectorAll('.reel-card');
+            var remove = null;
+            if (old && old.feedKey) {
+                remove = inner.querySelector(
+                    '.reel-card[data-feed-key="' + old.feedKey + '"]');
+            }
+            if (!remove && cards.length) { remove = cards[0]; }
+            if (remove) {
+                if (feedState.observer) {
+                    try { feedState.observer.unobserve(remove); } catch (e) {}
+                }
+                removedHeight += remove.getBoundingClientRect().height;
+                remove.remove();
+            }
+        }
+        if (stage && removedHeight && stage.scrollTop > 0) {
+            // 删除顶部旧卡片时同步回退滚动坐标，避免用户在看第 80 张时
+            // 突然被带到新追加的第 90 张。
+            stage.scrollTo({
+                top: Math.max(0, stage.scrollTop - removedHeight),
+                behavior: 'instant'
+            });
+        }
+    }
+
+    function appendFeedItems(items, allowReplay) {
         var inner = $('feed-inner');
         if (!inner) { return; }
         var have = {};
-        feedState.items.forEach(function (it) { have[String(it.id)] = true; });
+        if (!allowReplay) {
+            feedState.items.forEach(function (it) {
+                have[String(it.id)] = true;
+            });
+        }
+        var inBatch = {};
         var added = 0;
         (items || []).forEach(function (it) {
             var aid = String((it && it.id) || '');
-            if (!aid || have[aid]) { return; }
+            if (!aid || have[aid] || inBatch[aid]) { return; }
             have[aid] = true;
+            inBatch[aid] = true;
             var item = {};
             Object.keys(it).forEach(function (key) { item[key] = it[key]; });
             item.id = aid;
+            feedState.keySeq += 1;
+            item.feedKey = String(feedState.keySeq);
             feedState.items.push(item);
             if (item.coverUrl) { coverCache[aid] = item.coverUrl; }
             var card = makeReelCard(item);
+            card.dataset.feedKey = item.feedKey;
             inner.appendChild(card);
             if (feedState.observer) { feedState.observer.observe(card); }
             added += 1;
         });
+        trimFeedCards();
         if (added && !feedState.observer) {
             ensureFeedObserver();
         }
@@ -1057,12 +1375,24 @@
                 stage.scrollTop = Math.max(
                     0, stage.scrollTop - card.offsetHeight);
             }
-            card.remove();
+            Array.prototype.forEach.call(
+                document.querySelectorAll('#feed-inner .reel-card'),
+                function (el) {
+                    if (String(el.dataset.aid) !== aid) { return; }
+                    if (feedState.observer) {
+                        try { feedState.observer.unobserve(el); } catch (e) {}
+                    }
+                    el.remove();
+                }
+            );
         }
         feedState.items = feedState.items.filter(function (it) {
             return String(it.id) !== aid;
         });
-        if (feedState.activeId === aid) { feedState.activeId = ''; }
+        if (feedState.activeId === aid) {
+            feedState.activeId = '';
+            feedState.activeKey = '';
+        }
         setTimeout(function () {
             if (activeTab !== 'feed') { return; }
             var cards = document.querySelectorAll('#feed-inner .reel-card');
@@ -1111,6 +1441,7 @@
             feedState.items = [];
             feedState.done = false;
             feedState.activeId = '';
+            feedState.activeKey = '';
             feedState.pendingReset = true;
             feedState.scrollTop = 0;
             if (stage) { stage.scrollTop = 0; }
@@ -1137,7 +1468,7 @@
             var stateBox = inner.querySelector('.feed-state');
             if (stateBox) { stateBox.remove(); }
         }
-        appendFeedItems(ev.items || []);
+        appendFeedItems(ev.items || [], !!ev.recycled);
         if (ev.done) {
             feedState.done = true;
             appendFeedEnd();
@@ -4442,6 +4773,14 @@
             case 'ready':      onReady(ev); break;
             case 'log':        log(ev.message, ev.level); break;
             case 'config':     applyConfig(ev.config); break;
+            case 'downloadDirChanging': onDownloadDirChanging(ev); break;
+            case 'downloadDirChanged': onDownloadDirChanged(ev); break;
+            case 'downloadDirError': onDownloadDirError(ev); break;
+            case 'downloadDirCancelled': onDownloadDirCancelled(); break;
+            case 'downloadDirBusy': onDownloadDirBusy(ev); break;
+            case 'downloadDirWarning': onDownloadDirWarning(ev); break;
+            case 'downloadFolderBrowser': onDownloadFolderBrowser(ev); break;
+            case 'downloadFolderError': onDownloadFolderError(ev); break;
             case 'search':     onSearchResult(ev); break;
             case 'searchError': onSearchError(ev); break;
             case 'discover':   renderDiscover(ev); break;
@@ -4485,6 +4824,9 @@
             case 'feed':        onFeed(ev); break;
             case 'feedError':   onFeedError(ev); break;
             case 'oracle':      onOracle(ev); break;
+            case 'oracleModels': onOracleModels(ev); break;
+            case 'oracleModelDetectError':
+                onOracleModelDetectError(ev); break;
             case 'favoriteChanged': onFavoriteChanged(ev); break;
             case 'readerProgress': onReaderProgress(ev); break;
             case 'libraryDeletedMany': onLibraryDeletedMany(ev); break;
@@ -4498,6 +4840,12 @@
             case 'pdfProgress': onPdfProgress(ev); break;
             case 'cacheInfo':   onCacheInfo(ev); break;
             case 'cacheCleared': onCacheCleared(ev); break;
+            case 'storageReport': onStorageReport(ev); break;
+            case 'storageCleaned': onStorageCleaned(ev); break;
+            case 'storageError': onStorageError(ev); break;
+            case 'readerKey':
+                readerStepFromVolume(ev.action === 'previous' ? -1 : 1);
+                break;
             case 'home':       onHome(ev); break;
             case 'homeSection': onHomeSection(ev); break;
             case 'homeDone':   onHomeDone(ev); break;
@@ -4538,6 +4886,10 @@
                 }
                 if (migrationState.busy) {
                     onMigrationError(ev.message || '迁移失败');
+                    break;
+                }
+                if (storageState.busy) {
+                    onStorageError(ev);
                     break;
                 }
                 if (searchState.loading) {
@@ -4671,6 +5023,223 @@
         callNative({ action: 'interestPreferences' });
     }
 
+    function setDownloadDirPickerBusy(busy) {
+        downloadDirBusy = !!busy;
+        var button = $('btn-choose-dir');
+        if (button) {
+            button.disabled = !!busy;
+            button.textContent = busy ? '正在切换…' : '选择目录';
+        }
+        var openButton = $('btn-lib-open-dir');
+        if (openButton) { openButton.disabled = !!busy; }
+    }
+
+    function onDownloadDirChanging(ev) {
+        setDownloadDirPickerBusy(true);
+        toast((ev && ev.message) || '正在切换下载目录…');
+    }
+
+    function onDownloadDirChanged(ev) {
+        setDownloadDirPickerBusy(false);
+        if (ev && ev.path) { $('cfg-dir').value = ev.path; }
+        var banner = $('banner');
+        if (banner && banner.textContent.includes('原下载目录当前无法访问')) {
+            showBanner('');
+        }
+        toast(ev && ev.migrated
+            ? '下载目录已切换，已有内容已迁移'
+            : '下载目录已切换');
+    }
+
+    function onDownloadDirError(ev) {
+        setDownloadDirPickerBusy(false);
+        var message = (ev && ev.message) || '更改下载目录失败';
+        log('更改下载目录失败：' + message, 'ERROR');
+        toast(message);
+    }
+
+    function onDownloadDirCancelled() {
+        setDownloadDirPickerBusy(false);
+    }
+
+    function onDownloadDirBusy(ev) {
+        setDownloadDirPickerBusy(true);
+        toast((ev && ev.message) || '正在迁移已有下载，请稍候');
+    }
+
+    function onDownloadDirWarning(ev) {
+        var message = (ev && ev.message) ||
+            '原下载目录当前无法访问，已临时使用应用专属目录。';
+        showBanner(message);
+        log(message, 'WARN');
+        toast(message);
+    }
+
+    function formatFolderSize(bytes) {
+        var size = Math.max(0, Number(bytes) || 0);
+        if (size >= 1073741824) {
+            return (size / 1073741824).toFixed(2) + ' GB';
+        }
+        if (size >= 1048576) {
+            return (size / 1048576).toFixed(1) + ' MB';
+        }
+        if (size >= 1024) {
+            return Math.round(size / 1024) + ' KB';
+        }
+        return size + ' B';
+    }
+
+    function closeDownloadFolderBrowser() {
+        var wasOpen = folderBrowserState.open;
+        folderBrowserState.open = false;
+        folderBrowserState.relativePath = '';
+        folderBrowserState.parentPath = '';
+        folderBrowserState.path = '';
+        folderBrowserState.entries = [];
+        $('folder-browser').classList.add('hidden');
+        $('folder-browser').setAttribute('aria-hidden', 'true');
+        $('folder-list').innerHTML = '';
+        if (wasOpen) {
+            setMainContentInert(false);
+            var restore = folderReturnFocus;
+            folderReturnFocus = null;
+            if (restore && restore.focus) {
+                try { restore.focus({ preventScroll: true }); }
+                catch (e) { try { restore.focus(); } catch (e2) {} }
+            }
+        }
+    }
+
+    function handleDownloadFolderBack() {
+        if (!folderBrowserState.open) { return false; }
+        if (folderBrowserState.relativePath) {
+            if (window.Android &&
+                    typeof window.Android.browseDownloadFolder === 'function') {
+                window.Android.browseDownloadFolder(
+                    folderBrowserState.parentPath || '');
+            }
+        } else {
+            closeDownloadFolderBrowser();
+        }
+        return true;
+    }
+
+    function openDownloadFolderEntry(entry) {
+        if (!entry || !entry.relativePath) { return; }
+        if (entry.directory) {
+            if (window.Android &&
+                    typeof window.Android.browseDownloadFolder === 'function') {
+                window.Android.browseDownloadFolder(entry.relativePath);
+            } else {
+                toast('当前环境无法继续浏览子目录');
+            }
+            return;
+        }
+        if (window.Android &&
+                typeof window.Android.openDownloadFile === 'function') {
+            window.Android.openDownloadFile(entry.relativePath);
+        } else {
+            toast('当前环境无法打开该文件');
+        }
+    }
+
+    function onDownloadFolderBrowser(ev) {
+        var entries = Array.isArray(ev && ev.entries) ? ev.entries : [];
+        if (!folderBrowserState.open) {
+            folderReturnFocus = document.activeElement;
+            setMainContentInert(true);
+        }
+        folderBrowserState.open = true;
+        folderBrowserState.relativePath =
+            String((ev && ev.relativePath) || '');
+        folderBrowserState.parentPath =
+            String((ev && ev.parentPath) || '');
+        folderBrowserState.path = String((ev && ev.path) || '');
+        folderBrowserState.entries = entries;
+        $('folder-path').textContent =
+            folderBrowserState.path || '下载目录';
+        $('folder-count').textContent = entries.length
+            ? entries.length + ' 项'
+            : '空目录';
+        var list = $('folder-list');
+        list.innerHTML = '';
+        if (!entries.length) {
+            var empty = document.createElement('div');
+            empty.className = 'empty folder-empty';
+            empty.textContent = '这个文件夹是空的';
+            list.appendChild(empty);
+        }
+        entries.forEach(function (entry) {
+            var row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'folder-entry';
+            var icon = document.createElement('span');
+            icon.className = 'folder-entry-icon';
+            icon.innerHTML = entry.directory
+                ? '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3.8 6.5h6l1.8 2h8.6v9.8a1.4 1.4 0 0 1-1.4 1.4H5.2a1.4 1.4 0 0 1-1.4-1.4V6.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>'
+                : '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 3.5h8l4 4v13H6zM14 3.5v4h4" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>';
+            var main = document.createElement('span');
+            main.className = 'folder-entry-main';
+            var name = document.createElement('span');
+            name.className = 'folder-entry-name';
+            name.textContent = entry.name || '';
+            var meta = document.createElement('span');
+            meta.className = 'folder-entry-meta';
+            meta.textContent = entry.directory
+                ? '文件夹'
+                : formatFolderSize(entry.size);
+            main.appendChild(name);
+            main.appendChild(meta);
+            row.appendChild(icon);
+            row.appendChild(main);
+            row.addEventListener('click', function () {
+                openDownloadFolderEntry(entry);
+            });
+            list.appendChild(row);
+        });
+        $('folder-browser').setAttribute('aria-hidden', 'false');
+        $('folder-browser').classList.remove('hidden');
+        focusWhenVisible($('btn-folder-back'));
+    }
+
+    function onDownloadFolderError(ev) {
+        closeDownloadFolderBrowser();
+        toast((ev && ev.message) || '下载目录不存在或不可访问');
+    }
+
+    function askOpenDownloadFolder() {
+        if (downloadDirBusy) {
+            toast('正在迁移已有下载，请稍候');
+            return;
+        }
+        var path = ($('cfg-dir') && $('cfg-dir').value) || '当前下载目录';
+        var message = '前往下载文件夹？\n\n即将前往：\n' + path;
+        if (/\/Android\/data\/|\/data\/user\//.test(path)) {
+            var match = path.match(/^(.*?)\/Android\/data\//);
+            var publicPath = (match && match[1]
+                ? match[1]
+                : '/storage/emulated/0') + '/Download/JMComic';
+            message = '前往下载文件夹？\n\n' +
+                '当前文件夹在应用专属目录，系统文件管理器无法进入。\n\n' +
+                '点击“前往”后，将把已有内容迁移到：\n' + publicPath +
+                '\n\n首次操作需允许“所有文件访问”，完成后直接打开系统文件管理器。';
+        }
+        showConfirm(
+            message,
+            '前往',
+            function () {
+                if (window.Android &&
+                        typeof window.Android.openDownloadFolder === 'function') {
+                    window.Android.openDownloadFolder();
+                } else {
+                    callNative({ action: 'openDir' });
+                }
+            },
+            false,
+            $('btn-lib-open-dir')
+        );
+    }
+
     function applyConfig(cfg) {
         if (!cfg) { return; }
         if (cfg.download_dir) { $('cfg-dir').value = cfg.download_dir; }
@@ -4701,6 +5270,33 @@
         if (cfg.retry_times !== undefined) { $('cfg-retry').value = cfg.retry_times; }
         if (cfg.photo_thread !== undefined) { $('cfg-photo').value = cfg.photo_thread; }
         if (cfg.image_thread !== undefined) { $('cfg-image').value = cfg.image_thread; }
+        if (cfg.oracle_api_base !== undefined) {
+            $('cfg-agent-base').value = cfg.oracle_api_base || '';
+        }
+        if (cfg.oracle_api_model !== undefined) {
+            $('cfg-agent-model').value = cfg.oracle_api_model || '';
+        }
+        if (cfg.oracle_api_key_set !== undefined) {
+            var agentKeySet = !!cfg.oracle_api_key_set;
+            oracleState.apiKeyStored = agentKeySet;
+            oracleState.apiConfigured = !!cfg.oracle_api_configured;
+            var agentState = $('cfg-agent-key-state');
+            if (agentState) {
+                if (oracleState.apiConfigured) {
+                    agentState.textContent = 'Agent 已就绪；API Key 已保存在本机安全存储。';
+                } else if (agentKeySet) {
+                    agentState.textContent = 'API Key 已保存；填写 API 地址和模型后启用 Agent。';
+                } else {
+                    agentState.textContent = '尚未保存 API Key；当前使用本地严格检索。';
+                }
+            }
+            $('cfg-agent-key').value = '';
+            var detectBtn = $('btn-agent-model-detect');
+            if (detectBtn) {
+                detectBtn.disabled = false;
+                detectBtn.textContent = '识别模型';
+            }
+        }
         if (Array.isArray(cfg.bottom_tabs)) {
             navConfig.bottom = sanitizeNavList(
                 cfg.bottom_tabs, BOTTOM_CHOICES, ['feed', 'profile'],
@@ -4723,9 +5319,75 @@
             // 旧配置：没有 long_scroll 时默认启用上下滚动阅读
             navConfig.longScroll = true;
         }
+        if (!readerSettingsPersistTimer) {
+            if (cfg.reader_layout !== undefined) {
+                navConfig.readerLayout =
+                    String(cfg.reader_layout) === 'dual' ? 'dual' : 'single';
+            }
+            if (cfg.reader_rtl !== undefined) {
+                navConfig.readerRtl = !!cfg.reader_rtl;
+            }
+            if (cfg.reader_brightness !== undefined) {
+                var brightness = Number(cfg.reader_brightness);
+                navConfig.readerBrightness =
+                    (!isFinite(brightness) || brightness < 0) ?
+                        -1 : Math.max(0.05, Math.min(1, brightness));
+            }
+            if (cfg.reader_orientation !== undefined) {
+                var orientation = String(cfg.reader_orientation || 'auto');
+                navConfig.readerOrientation =
+                    (orientation === 'portrait' || orientation === 'landscape') ?
+                        orientation : 'auto';
+            }
+            if (cfg.reader_volume_keys !== undefined) {
+                navConfig.readerVolumeKeys = !!cfg.reader_volume_keys;
+            }
+        }
         syncNavSettings();
+        if (!$('gallery').classList.contains('hidden') &&
+                galleryState.display !== 'scroll') {
+            galleryState.index = galleryAlignIndex(galleryState.index);
+            renderGallery();
+        }
         // 程序化改 value 不会触发 change：同步所有主题化下拉的显示文本
         refreshAllPickers();
+    }
+
+    function setAgentModelDetectBusy(busy) {
+        var button = $('btn-agent-model-detect');
+        if (!button) { return; }
+        button.disabled = !!busy;
+        button.textContent = busy ? '正在识别…' : '识别模型';
+    }
+
+    function onOracleModels(ev) {
+        setAgentModelDetectBusy(false);
+        var models = Array.isArray(ev.models) ? ev.models.filter(function (item) {
+            return !!String(item || '').trim();
+        }) : [];
+        var datalist = $('cfg-agent-models');
+        if (datalist) {
+            datalist.innerHTML = '';
+            models.forEach(function (name) {
+                var option = document.createElement('option');
+                option.value = String(name);
+                datalist.appendChild(option);
+            });
+        }
+        var input = $('cfg-agent-model');
+        var current = input ? input.value.trim() : '';
+        var chosen = models.indexOf(current) >= 0 ? current :
+            (ev.recommended || models[0] || '');
+        if (input && chosen) { input.value = chosen; }
+        $('cfg-agent-key-state').textContent = models.length ?
+            ('已识别 ' + models.length + ' 个模型；当前选择：' + (chosen || '未选择')) :
+            '接口未返回可用模型，请手动填写。';
+    }
+
+    function onOracleModelDetectError(ev) {
+        setAgentModelDetectBusy(false);
+        $('cfg-agent-key-state').textContent =
+            '模型识别失败：' + String((ev && ev.message) || '未知错误');
     }
 
     // ------------------------------------------------------------------
@@ -4952,12 +5614,20 @@
                 closePicker();
                 return true;
             }
+            if (readerSettingsState.open) {
+                closeReaderSettings(true);
+                return true;
+            }
             if (!$('gallery').classList.contains('hidden')) {
                 closeGallery();
                 return true;
             }
             if (libraryState.sheetOpen) {
                 closeLibraryActionSheet(false, true);
+                return true;
+            }
+            if (folderBrowserState.open) {
+                handleDownloadFolderBack();
                 return true;
             }
             if (!$('modal').classList.contains('hidden')) {
@@ -6538,7 +7208,68 @@
         }
     }
 
+    function trapDialogFocus(container, ev) {
+        if (ev.key !== 'Tab' || !container) { return false; }
+        var nodes = Array.prototype.filter.call(
+            container.querySelectorAll(
+                'button:not([disabled]), input:not([disabled]), ' +
+                'select:not([disabled]), textarea:not([disabled]), ' +
+                '[tabindex]:not([tabindex="-1"])'),
+            function (el) {
+                return el.getClientRects().length > 0 ||
+                    el === document.activeElement;
+            });
+        if (!nodes.length) {
+            ev.preventDefault();
+            try { container.focus(); } catch (e) {}
+            return true;
+        }
+        var first = nodes[0];
+        var last = nodes[nodes.length - 1];
+        var active = document.activeElement;
+        if (ev.shiftKey &&
+            (active === first || !container.contains(active))) {
+            ev.preventDefault();
+            last.focus();
+            return true;
+        }
+        if (!ev.shiftKey &&
+            (active === last || !container.contains(active))) {
+            ev.preventDefault();
+            first.focus();
+            return true;
+        }
+        return false;
+    }
+
     function onDetailSheetKeydown(ev) {
+        if (readerSettingsState.open) {
+            if (ev.key === 'Escape') {
+                closeReaderSettings(true);
+            } else {
+                trapDialogFocus($('reader-settings-panel'), ev);
+            }
+            ev.preventDefault();
+            return;
+        }
+        if (!$('modal').classList.contains('hidden')) {
+            if (ev.key === 'Escape') {
+                closeConfirm();
+            } else {
+                trapDialogFocus($('modal-box'), ev);
+            }
+            ev.preventDefault();
+            return;
+        }
+        if (folderBrowserState.open) {
+            if (ev.key === 'Escape') {
+                handleDownloadFolderBack();
+            } else {
+                trapDialogFocus($('folder-browser'), ev);
+            }
+            ev.preventDefault();
+            return;
+        }
         var homeInterestOpen = homeInterestState.open;
         if (!homeInterestOpen && !detailState.sheet.commentOpen &&
                 !detailState.sheet.moreOpen) {
@@ -7365,11 +8096,144 @@
 
     function libMetaText(it) {
         var parts = [it.idText || ('JM' + it.id)];
+        if (it.authors && it.authors.length) {
+            parts.push(it.authors.slice(0, 2).join(' / '));
+        }
         if (it.format) { parts.push(it.format); }
+        var readStatus = it.readStatus ||
+            (it.progress && it.progress.completed ? 'completed' :
+                (it.progress ? 'reading' : 'unread'));
+        if (readStatus === 'completed') {
+            parts.push('已读完');
+        } else if (readStatus === 'reading' && it.progress) {
+            parts.push('读至 ' +
+                Math.round(Math.max(0, Math.min(1,
+                    Number(it.progress.ratio) || 0)) * 100) + '%');
+        }
         if (it.pageCount) { parts.push(it.pageCount + ' 页'); }
         if (it.sizeText) { parts.push(it.sizeText); }
         if (it.dateText) { parts.push(it.dateText); }
         return parts.join(' · ');
+    }
+
+    function libraryFormatKey(it) {
+        if (it && it.formatKey) { return String(it.formatKey); }
+        var label = String((it && it.format) || '').toLowerCase();
+        if (label.indexOf('pdf') >= 0 && label.indexOf('zip') >= 0) {
+            return 'pdf+zip';
+        }
+        if (label.indexOf('pdf') >= 0) { return 'pdf'; }
+        if (label.indexOf('zip') >= 0) { return 'zip'; }
+        if (label.indexOf('长图') >= 0) { return 'long'; }
+        if (label.indexOf('缓存') >= 0) { return 'online'; }
+        if (label.indexOf('文件夹') >= 0) { return 'folder'; }
+        return 'other';
+    }
+
+    function libraryReadStatus(it) {
+        if (it && it.readStatus) { return String(it.readStatus); }
+        if (it && it.progress) {
+            return it.progress.completed ? 'completed' : 'reading';
+        }
+        return 'unread';
+    }
+
+    function libraryFilterActive() {
+        return !!(libraryFilterState.query ||
+            libraryFilterState.status !== 'all' ||
+            libraryFilterState.format !== 'all' ||
+            libraryFilterState.sort !== 'recent');
+    }
+
+    function libraryFilteredItems() {
+        var tokens = String(libraryFilterState.query || '')
+            .toLowerCase().split(/\s+/).filter(Boolean);
+        var items = (libraryState.items || []).filter(function (it) {
+            var haystack = [
+                it.id, it.idText, it.title,
+                (it.authors || []).join(' '),
+                (it.tags || []).join(' '),
+                it.format
+            ].join(' ').toLowerCase();
+            if (!tokens.every(function (token) {
+                return haystack.indexOf(token) >= 0;
+            })) {
+                return false;
+            }
+            var status = libraryReadStatus(it);
+            if (libraryFilterState.status === 'unread' && status !== 'unread') {
+                return false;
+            }
+            if (libraryFilterState.status === 'reading' && status !== 'reading') {
+                return false;
+            }
+            if (libraryFilterState.status === 'completed' &&
+                    status !== 'completed') {
+                return false;
+            }
+            if (libraryFilterState.status === 'favorite' && !it.favorite) {
+                return false;
+            }
+            if (libraryFilterState.format !== 'all' &&
+                    libraryFormatKey(it) !== libraryFilterState.format) {
+                return false;
+            }
+            return true;
+        });
+        items.sort(function (left, right) {
+            var a, b;
+            if (libraryFilterState.sort === 'lastRead') {
+                a = Number(left.progress && left.progress.updatedAt) || 0;
+                b = Number(right.progress && right.progress.updatedAt) || 0;
+                if (b !== a) { return b - a; }
+            } else if (libraryFilterState.sort === 'title') {
+                a = String(left.title || left.id || '');
+                b = String(right.title || right.id || '');
+                return a.localeCompare(b, 'zh-CN', { numeric: true });
+            } else if (libraryFilterState.sort === 'size') {
+                a = Number(left.size) || 0;
+                b = Number(right.size) || 0;
+                if (b !== a) { return b - a; }
+            } else if (libraryFilterState.sort === 'progress') {
+                a = Number(left.progress && left.progress.ratio) || 0;
+                b = Number(right.progress && right.progress.ratio) || 0;
+                if (b !== a) { return b - a; }
+            }
+            a = Number(left.addedAt) || 0;
+            b = Number(right.addedAt) || 0;
+            return b - a;
+        });
+        return items;
+    }
+
+    function resetLibraryFilters() {
+        libraryFilterState.query = '';
+        libraryFilterState.status = 'all';
+        libraryFilterState.format = 'all';
+        libraryFilterState.sort = 'recent';
+        var search = $('lib-search');
+        if (search) { search.value = ''; }
+        var format = $('lib-format');
+        if (format) {
+            format.value = 'all';
+            if (typeof format._pickerRefresh === 'function') {
+                format._pickerRefresh();
+            }
+        }
+        var sort = $('lib-sort');
+        if (sort) {
+            sort.value = 'recent';
+            if (typeof sort._pickerRefresh === 'function') {
+                sort._pickerRefresh();
+            }
+        }
+        Array.prototype.forEach.call(
+            document.querySelectorAll('#lib-status-filters [data-lib-status]'),
+            function (button) {
+                button.classList.toggle('active',
+                    button.dataset.libStatus === 'all');
+            }
+        );
     }
 
     function libPlaceholder() {
@@ -7593,11 +8457,26 @@
             refreshLibManageBar();
             return;
         }
-        $('lib-info').textContent = '共 ' + libraryState.items.length + ' 个本子' +
+        var visibleItems = libraryFilteredItems();
+        var filtering = libraryFilterActive();
+        $('lib-info').textContent = (filtering ?
+            ('显示 ' + visibleItems.length + ' / 共 ' +
+                libraryState.items.length + ' 个本子') :
+            ('共 ' + libraryState.items.length + ' 个本子')) +
             (libraryState.manage ? ' · 点选要删除的本子' : '');
         refreshLibManageBar();
 
-        libraryState.items.forEach(function (it) {
+        if (!visibleItems.length) {
+            box.innerHTML = '<div class="empty">' +
+                '<div>没有符合当前条件的本子。</div>' +
+                '<div class="empty-actions">' +
+                '<button type="button" class="btn small soft" ' +
+                'data-lib-reset-filters="true">重置筛选</button>' +
+                '</div></div>';
+            return;
+        }
+
+        visibleItems.forEach(function (it) {
             var row = document.createElement('div');
             row.className = 'lib-item';
             var aid = String(it.id || '');
@@ -7655,40 +8534,98 @@
         });
     }
 
-    function openConfirm(text, okLabel, onOk) {
+    function setMainContentInert(active) {
+        if (active) {
+            if (inertReturnState.length) { return; }
+            var seen = [];
+            [
+                document.querySelector('main.screen'),
+                $('tabbar'), $('gallery'), $('library-action-sheet'),
+                $('detail-more-sheet'), $('home-interest-sheet'),
+                $('detail-comment-sheet'), $('loading')
+            ].forEach(function (el) {
+                if (!el || seen.indexOf(el) >= 0) { return; }
+                seen.push(el);
+                inertReturnState.push({
+                    el: el,
+                    hadInert: el.hasAttribute('inert'),
+                    ariaHidden: el.getAttribute('aria-hidden')
+                });
+                el.setAttribute('inert', '');
+                el.setAttribute('aria-hidden', 'true');
+            });
+            return;
+        }
+        inertReturnState.forEach(function (item) {
+            if (!item.hadInert) { item.el.removeAttribute('inert'); }
+            if (item.ariaHidden === null) {
+                item.el.removeAttribute('aria-hidden');
+            } else {
+                item.el.setAttribute('aria-hidden', item.ariaHidden);
+            }
+        });
+        inertReturnState = [];
+    }
+
+    function focusWhenVisible(target) {
+        if (!target) { return; }
+        setTimeout(function () {
+            try { target.focus({ preventScroll: true }); }
+            catch (e) { try { target.focus(); } catch (e2) {} }
+        }, 0);
+    }
+
+    function showConfirm(text, okLabel, onOk, danger, returnFocus) {
         modalConfirmAction = typeof onOk === 'function' ? onOk : null;
         var ok = $('modal-ok');
         if (ok) {
             ok.textContent = okLabel || '确定';
-            ok.className = 'btn primary';
+            ok.className = danger ? 'btn danger' : 'btn primary';
         }
         $('modal-text').textContent = text;
-        $('modal').classList.remove('hidden');
+        var modal = $('modal');
+        if (modal.classList.contains('hidden')) {
+            modalReturnFocus = returnFocus || document.activeElement;
+            setMainContentInert(true);
+        }
+        modal.setAttribute('aria-hidden', 'false');
+        modal.classList.remove('hidden');
+        focusWhenVisible($('modal-box') || ok);
+    }
+
+    function openConfirm(text, okLabel, onOk) {
+        showConfirm(text, okLabel, onOk, false);
     }
 
     function closeConfirm() {
+        var wasOpen = !$('modal').classList.contains('hidden');
         modalConfirmAction = null;
         var ok = $('modal-ok');
         if (ok) {
             ok.textContent = '确定删除';
             ok.className = 'btn danger';
         }
+        $('modal').setAttribute('aria-hidden', 'true');
         $('modal').classList.add('hidden');
+        if (wasOpen) {
+            setMainContentInert(false);
+            var restore = modalReturnFocus;
+            modalReturnFocus = null;
+            if (restore && restore.focus) {
+                try { restore.focus({ preventScroll: true }); }
+                catch (e) { try { restore.focus(); } catch (e2) {} }
+            }
+        }
     }
 
     function askLibraryDelete(it) {
         libraryState.pendingDelete = it;
-        modalConfirmAction = null;
-        var ok = $('modal-ok');
-        if (ok) {
-            ok.textContent = '确定删除';
-            ok.className = 'btn danger';
-        }
-        $('modal-text').textContent =
+        showConfirm(
             '确定删除「' + (it.title || (it.idText || it.id)) + '」吗？\n\n' +
             (it.idText || ('本子 ' + it.id)) +
-            ' 对应的文件/文件夹会从磁盘删除，且不可恢复。';
-        $('modal').classList.remove('hidden');
+            ' 对应的文件/文件夹会从磁盘删除，且不可恢复。',
+            '确定删除', null, true
+        );
     }
 
     function onLibraryDeleted(ev) {
@@ -7733,8 +8670,12 @@
         if (delBtn) { delBtn.disabled = count === 0; }
         var allBtn = $('btn-lib-select-all');
         if (allBtn) {
-            var all = libraryState.items.length > 0 &&
-                count === libraryState.items.length;
+            var visible = libraryFilteredItems();
+            var visibleSelected = visible.filter(function (it) {
+                return !!libraryState.checked[String(it.id)];
+            }).length;
+            var all = visible.length > 0 &&
+                visibleSelected === visible.length;
             allBtn.textContent = all ? '取消全选' : '全选';
         }
     }
@@ -7748,11 +8689,15 @@
     }
 
     function selectAllLibrary() {
-        var count = Object.keys(libraryState.checked).length;
-        if (count === libraryState.items.length) {
+        var visible = libraryFilteredItems();
+        var visibleSelected = visible.filter(function (it) {
+            return !!libraryState.checked[String(it.id)];
+        }).length;
+        if (visible.length && visibleSelected === visible.length) {
             libraryState.checked = {};
         } else {
-            libraryState.items.forEach(function (it) {
+            libraryState.checked = {};
+            visible.forEach(function (it) {
                 libraryState.checked[String(it.id)] = true;
             });
         }
@@ -7763,16 +8708,11 @@
         var ids = Object.keys(libraryState.checked);
         if (!ids.length) { return; }
         libraryState.pendingBatch = ids;
-        modalConfirmAction = null;
-        var ok = $('modal-ok');
-        if (ok) {
-            ok.textContent = '确定删除';
-            ok.className = 'btn danger';
-        }
-        $('modal-text').textContent =
+        showConfirm(
             '确定删除选中的 ' + ids.length + ' 个本子吗？\n\n' +
-            '每个本子对应的文件/文件夹都会从磁盘删除，且不可恢复。';
-        $('modal').classList.remove('hidden');
+            '每个本子对应的文件/文件夹都会从磁盘删除，且不可恢复。',
+            '确定删除', null, true
+        );
     }
 
     function onLibraryDeletedMany(ev) {
@@ -7976,7 +8916,7 @@
         if (!text) { return; }
         var secs = oracleElapsed();
         var dots = ['…', '……', '………'][secs % 3];
-        text.textContent = '塔台正在搜寻航班' + dots + '  ' + secs + 's';
+        text.textContent = '本子之神正在搜索并核对标签' + dots + '  ' + secs + 's';
     }
 
     function oracleThinkingStart() {
@@ -8084,7 +9024,8 @@
         oracleState.busy = true;
         setOracleSuggestions(false);
         $('btn-oracle-send').disabled = true;
-        $('oracle-status').textContent = '正在翻书…';
+        $('oracle-status').textContent = oracleState.apiConfigured ?
+            'Agent 规划中…' : '正在翻书…';
         $('oracle-status').className = 'status-pill info';
         setStatus('本子之神检索中', 'info');
         appendOracle('你', query, 'user');
@@ -8103,6 +9044,7 @@
         if (plan.interests && plan.interests.length) {
             reply.push('我识别到：' + plan.interests.join('、') + '。');
         }
+        if (plan.agent_error) { reply.push(String(plan.agent_error)); }
         if (plan.description) { reply.push(plan.description); }
         var hadErrors = !!(plan.errors && plan.errors.length);
         oracleThinkingFinish(items, hadErrors ? plan.errors : null);
@@ -8185,6 +9127,209 @@
     // ------------------------------------------------------------------
     // 内置阅读器（整页覆盖层 + 上一页/下一页）
     // ------------------------------------------------------------------
+    function syncReaderSettingsControls() {
+        Array.prototype.forEach.call(
+            document.querySelectorAll('[data-reader-layout]'),
+            function (button) {
+                var active = button.dataset.readerLayout ===
+                    navConfig.readerLayout;
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+        );
+        Array.prototype.forEach.call(
+            document.querySelectorAll('[data-reader-rtl]'),
+            function (button) {
+                var active = (button.dataset.readerRtl === 'true') ===
+                    !!navConfig.readerRtl;
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+        );
+        Array.prototype.forEach.call(
+            document.querySelectorAll('[data-reader-orientation]'),
+            function (button) {
+                var active = button.dataset.readerOrientation ===
+                    navConfig.readerOrientation;
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+        );
+        var brightness = Number(navConfig.readerBrightness);
+        var manual = isFinite(brightness) && brightness >= 0;
+        var slider = $('reader-brightness');
+        if (slider) {
+            slider.value = String(manual ?
+                Math.max(5, Math.min(100, Math.round(brightness * 100))) : 70);
+        }
+        var value = $('reader-brightness-value');
+        if (value) {
+            value.textContent = manual ?
+                ('当前 ' + Math.round(brightness * 100) + '%') : '跟随系统';
+        }
+        var systemButton = $('btn-reader-brightness-system');
+        if (systemButton) {
+            systemButton.setAttribute('aria-pressed', manual ? 'false' : 'true');
+            systemButton.classList.toggle('active', !manual);
+        }
+        var volume = $('reader-volume-keys');
+        if (volume) { volume.checked = !!navConfig.readerVolumeKeys; }
+    }
+
+    function readerSettingsPayload() {
+        return {
+            reader_layout: navConfig.readerLayout,
+            reader_rtl: !!navConfig.readerRtl,
+            reader_brightness: Number(navConfig.readerBrightness),
+            reader_orientation: navConfig.readerOrientation,
+            reader_volume_keys: !!navConfig.readerVolumeKeys
+        };
+    }
+
+    function schedulePersistReaderSettings() {
+        clearTimeout(readerSettingsPersistTimer);
+        readerSettingsPersistTimer = setTimeout(function () {
+            readerSettingsPersistTimer = 0;
+            callNative({
+                action: 'setConfig',
+                config: readerSettingsPayload()
+            });
+        }, 320);
+    }
+
+    function flushPersistReaderSettings() {
+        if (!readerSettingsPersistTimer) { return; }
+        clearTimeout(readerSettingsPersistTimer);
+        readerSettingsPersistTimer = 0;
+        callNative({
+            action: 'setConfig',
+            config: readerSettingsPayload()
+        });
+    }
+
+    function applyNativeReaderSession(active) {
+        if (!(window.Android &&
+                typeof window.Android.setReaderSession === 'function')) {
+            return;
+        }
+        try {
+            window.Android.setReaderSession(
+                !!active,
+                Number(navConfig.readerBrightness),
+                String(navConfig.readerOrientation || 'auto'),
+                !!navConfig.readerVolumeKeys
+            );
+        } catch (e) {}
+    }
+
+    function setReaderBackgroundInert(active) {
+        if (active) {
+            if (readerSettingsState.inertState.length) { return; }
+            [
+                document.querySelector('.gallery-bar'),
+                document.querySelector('.gallery-stage'),
+                document.querySelector('.gallery-jumpbar'),
+                document.querySelector('.gallery-foot')
+            ].forEach(function (el) {
+                if (!el) { return; }
+                readerSettingsState.inertState.push({
+                    el: el,
+                    hadInert: el.hasAttribute('inert'),
+                    ariaHidden: el.getAttribute('aria-hidden')
+                });
+                el.setAttribute('inert', '');
+                el.setAttribute('aria-hidden', 'true');
+            });
+            return;
+        }
+        readerSettingsState.inertState.forEach(function (item) {
+            if (!item.hadInert) { item.el.removeAttribute('inert'); }
+            if (item.ariaHidden === null) {
+                item.el.removeAttribute('aria-hidden');
+            } else {
+                item.el.setAttribute('aria-hidden', item.ariaHidden);
+            }
+        });
+        readerSettingsState.inertState = [];
+    }
+
+    function openReaderSettings(trigger) {
+        if ($('gallery').classList.contains('hidden')) { return; }
+        var sheet = $('reader-settings-sheet');
+        if (!sheet) { return; }
+        syncReaderSettingsControls();
+        readerSettingsState.open = true;
+        readerSettingsState.returnFocus = trigger || $('gallery-settings-open');
+        sheet.classList.remove('hidden');
+        sheet.setAttribute('aria-hidden', 'false');
+        var openButton = $('gallery-settings-open');
+        if (openButton) { openButton.setAttribute('aria-expanded', 'true'); }
+        setReaderBackgroundInert(true);
+        focusWhenVisible($('reader-settings-close') ||
+            $('reader-settings-panel'));
+    }
+
+    function closeReaderSettings(restoreFocus) {
+        var sheet = $('reader-settings-sheet');
+        if (!sheet) { return; }
+        flushPersistReaderSettings();
+        readerSettingsState.open = false;
+        sheet.classList.add('hidden');
+        sheet.setAttribute('aria-hidden', 'true');
+        var openButton = $('gallery-settings-open');
+        if (openButton) { openButton.setAttribute('aria-expanded', 'false'); }
+        setReaderBackgroundInert(false);
+        if (restoreFocus !== false) {
+            var target = readerSettingsState.returnFocus || openButton;
+            readerSettingsState.returnFocus = null;
+            if (target && target.isConnected) {
+                focusWhenVisible(target);
+            }
+        } else {
+            readerSettingsState.returnFocus = null;
+        }
+    }
+
+    function galleryUsesDualPage() {
+        return galleryState.display !== 'scroll' &&
+            navConfig.readerLayout === 'dual';
+    }
+
+    function galleryPageSpan() {
+        return galleryUsesDualPage() ? 2 : 1;
+    }
+
+    function galleryAlignIndex(raw) {
+        var total = Math.max(0, Number(galleryState.totalPages) || 0);
+        var index = Math.max(0, Number(raw) || 0);
+        if (total) { index = Math.min(total - 1, index); }
+        if (galleryUsesDualPage()) {
+            index -= index % 2;
+        }
+        return Math.max(0, index);
+    }
+
+    function readerStepFromVolume(delta) {
+        if ($('gallery').classList.contains('hidden') ||
+                readerSettingsState.open) {
+            return;
+        }
+        if (galleryState.display === 'scroll') {
+            var box = $('gallery-scroll');
+            if (!box) { return; }
+            var top = Math.max(0, Math.min(
+                box.scrollHeight - box.clientHeight,
+                box.scrollTop + delta * box.clientHeight * 0.86));
+            if (typeof box.scrollTo === 'function') {
+                box.scrollTo({ top: top, behavior: 'smooth' });
+            } else {
+                box.scrollTop = top;
+            }
+            return;
+        }
+        galleryStep(delta);
+    }
+
     function galleryAlbumKey(id) {
         var s = String(id || '');
         var m = s.match(/\[JM(\d+)\]/i) || s.match(/^JM(\d+)$/i);
@@ -8213,7 +9358,11 @@
             }
             return s;
         }
-        var text = (galleryState.index + 1) + ' / ' + total;
+        var dual = galleryUsesDualPage() && galleryState.index + 1 < total;
+        var text = dual ?
+            ((galleryState.index + 1) + '–' + (galleryState.index + 2) +
+                ' / ' + total) :
+            ((galleryState.index + 1) + ' / ' + total);
         if (galleryState.online) {
             text += ' · 已加载 ' + galleryLoadedCount() + '/' + total;
         }
@@ -8241,6 +9390,11 @@
             img.classList.add('hidden');
             img.removeAttribute('src');
         }
+        var imgB = $('gallery-img-b');
+        if (imgB) {
+            imgB.classList.add('hidden');
+            imgB.removeAttribute('src');
+        }
         var box = $('gallery-scroll');
         if (box) {
             box.classList.add('hidden');
@@ -8248,6 +9402,11 @@
         }
         var stage = document.querySelector('.gallery-stage');
         if (stage) { stage.classList.remove('scroll-mode'); }
+        var pages = $('gallery-pages');
+        if (pages) {
+            pages.classList.remove('dual', 'rtl');
+            pages.classList.add('single');
+        }
         $('gallery-ind').textContent = '正在加载…';
         $('gallery-prev').classList.add('hidden');
         $('gallery-next').classList.add('hidden');
@@ -8332,9 +9491,13 @@
             '正在加载图片…' : '正在加载第 1 页…';
         if (progress) {
             var idx = Math.max(0, Number(progress.index) || 0);
+            idx = galleryAlignIndex(idx);
             if (galleryState.display !== 'scroll' && idx > 0 && idx < total) {
                 galleryState.index = idx;
-                loadingText = '正在恢复到第 ' + (idx + 1) + ' 页…';
+                loadingText = galleryUsesDualPage() ?
+                    ('正在恢复到第 ' + (idx + 1) + '–' +
+                        Math.min(total, idx + 2) + ' 页…') :
+                    ('正在恢复到第 ' + (idx + 1) + ' 页…');
             }
             if (galleryState.display === 'scroll') {
                 var ratio = Number(progress.scrollRatio);
@@ -8357,6 +9520,7 @@
             galleryState.progressApplied = true;
         }
         $('gallery').classList.remove('hidden');
+        applyNativeReaderSession(true);
         showGalleryLoading(loadingText);
         renderGallery();
     }
@@ -8427,7 +9591,7 @@
                 retryApplyScrollRatio(0);
             }
         } else if (idx > 0 && idx < galleryState.totalPages) {
-            galleryState.index = idx;
+            galleryState.index = galleryAlignIndex(idx);
             renderGallery();
         }
         galleryState.progressApplied = true;
@@ -8518,7 +9682,9 @@
             applyGalleryScrollPage(idx, ev.image);
             return;
         }
-        if (idx === galleryState.index) {
+        if (idx === galleryState.index ||
+                (galleryUsesDualPage() &&
+                    idx === galleryState.index + 1)) {
             renderGallery();
         } else {
             $('gallery-ind').textContent = galleryIndicatorText();
@@ -8549,6 +9715,13 @@
         } else if (idx === galleryState.index) {
             showGalleryLoading('第 ' + (idx + 1) + ' 页加载失败：' +
                 msg + '（点按画面重试）');
+        } else if (galleryUsesDualPage() &&
+                idx === galleryState.index + 1) {
+            var imgB = $('gallery-img-b');
+            if (imgB) {
+                imgB.classList.add('hidden');
+                imgB.removeAttribute('src');
+            }
         }
         $('gallery-ind').textContent = galleryIndicatorText();
     }
@@ -8601,6 +9774,9 @@
         var index = galleryState.index;
         if (galleryState.display === 'scroll' && ratio !== null && total > 1) {
             index = Math.round(ratio * (total - 1));
+        } else if (galleryUsesDualPage() &&
+                index + galleryPageSpan() >= total) {
+            index = Math.max(0, total - 1);
         }
         callNative({
             action: 'readerProgressSave',
@@ -8646,7 +9822,16 @@
         var scroll = $('gallery-scroll');
         if (stage) { stage.classList.remove('scroll-mode'); }
         if (scroll) { scroll.classList.add('hidden'); scroll.innerHTML = ''; }
+        var pagesBox = $('gallery-pages');
         var img = $('gallery-img');
+        var imgB = $('gallery-img-b');
+        var dual = galleryUsesDualPage();
+        if (pagesBox) {
+            pagesBox.classList.toggle('dual', dual);
+            pagesBox.classList.toggle('single', !dual);
+            pagesBox.classList.toggle('rtl', !!navConfig.readerRtl);
+        }
+        if (!img) { return; }
         var total = galleryState.totalPages;
         var item = galleryPageAt(galleryState.index);
         if (!item) {
@@ -8671,13 +9856,42 @@
             img.alt = item.name || '';
             img.src = LIB_BASE + item.url;
         }
+        var secondIndex = dual && galleryState.index + 1 < total ?
+            galleryState.index + 1 : -1;
+        var secondItem = secondIndex >= 0 ? galleryPageAt(secondIndex) : null;
+        if (imgB) {
+            if (secondIndex < 0) {
+                imgB.classList.add('hidden');
+                imgB.removeAttribute('src');
+                imgB.onload = null;
+                imgB.onerror = null;
+            } else if (!secondItem) {
+                imgB.classList.add('hidden');
+                imgB.removeAttribute('src');
+                imgB.onload = null;
+                imgB.onerror = null;
+                if (galleryState.online) {
+                    galleryRequestPage(secondIndex);
+                }
+            } else {
+                imgB.classList.remove('hidden');
+                imgB.onload = null;
+                imgB.onerror = null;
+                imgB.alt = secondItem.name || ('第 ' + (secondIndex + 1) + ' 页');
+                imgB.src = LIB_BASE + secondItem.url;
+            }
+        }
         $('gallery-ind').textContent = galleryIndicatorText();
         $('gallery-prev').classList.remove('hidden');
         $('gallery-next').classList.remove('hidden');
         $('gallery-prev').disabled = galleryState.index <= 0;
-        $('gallery-next').disabled = galleryState.index >= total - 1;
-        preloadGallery(galleryState.index + 1);
+        $('gallery-next').disabled =
+            galleryState.index + galleryPageSpan() >= total;
+        var span = galleryPageSpan();
+        preloadGallery(galleryState.index + span);
+        preloadGallery(galleryState.index + span + 1);
         preloadGallery(galleryState.index - 1);
+        preloadGallery(galleryState.index - 2);
         setGalleryChapterButton();
         galleryUpdateJumpUI();
     }
@@ -8787,8 +10001,10 @@
 
     function galleryStep(delta) {
         var total = galleryState.totalPages;
-        var next = galleryState.index + delta;
+        var span = galleryPageSpan();
+        var next = galleryAlignIndex(galleryState.index + delta * span);
         if (next < 0 || next >= total) { return; }
+        if (next === galleryState.index) { return; }
         galleryState.index = next;
         galleryState.pendingJumpIndex = null;
         clearTimeout(galleryState.jumpTimer);
@@ -8859,7 +10075,7 @@
             page = Math.max(1, Math.min(total, page));
             toast('页码超出范围，已跳到第 ' + page + ' 页');
         }
-        var idx = page - 1;
+        var idx = galleryAlignIndex(page - 1);
         galleryState.index = idx;
         if (galleryState.display === 'scroll') {
             // 手动跳页优先于打开时的进度校准
@@ -8895,6 +10111,8 @@
     function closeGallery() {
         var wasOnline = galleryState.online;
         var oldSeq = galleryState.seq || onlineSeq;
+        closeReaderSettings(false);
+        applyNativeReaderSession(false);
         saveProgressNow();
         clearTimeout(galleryState.saveTimer);
         clearTimeout(galleryState.scrollTimer);
@@ -8907,6 +10125,18 @@
         showGalleryRetry(false);
         $('gallery').classList.add('hidden');
         $('gallery-img').removeAttribute('src');
+        var imgB = $('gallery-img-b');
+        if (imgB) {
+            imgB.classList.add('hidden');
+            imgB.removeAttribute('src');
+            imgB.onload = null;
+            imgB.onerror = null;
+        }
+        var pagesBox = $('gallery-pages');
+        if (pagesBox) {
+            pagesBox.classList.remove('dual', 'rtl');
+            pagesBox.classList.add('single');
+        }
         var box = $('gallery-scroll');
         if (box) {
             box.innerHTML = '';
@@ -8955,21 +10185,35 @@
             var dx = t.clientX - start.x;
             var dy = t.clientY - start.y;
             var mode = navConfig.readerMode || 'both';
+            var failedIndex = galleryState.online ?
+                galleryState.index : -1;
             if (galleryState.online &&
-                galleryState.pageErrors[galleryState.index] &&
+                    !galleryState.pageErrors[failedIndex] &&
+                    galleryUsesDualPage() &&
+                    galleryState.pageErrors[galleryState.index + 1]) {
+                failedIndex = galleryState.index + 1;
+            }
+            if (galleryState.online &&
+                failedIndex >= 0 &&
+                galleryState.pageErrors[failedIndex] &&
                 Math.abs(dx) < 12 && Math.abs(dy) < 12) {
-                galleryRequestPage(galleryState.index);
+                delete galleryState.pageErrors[failedIndex];
+                delete galleryState.requestedPages['p' + failedIndex];
+                galleryRequestPage(failedIndex);
                 start = null;
                 return;
             }
             if (mode !== 'tap' && Math.abs(dx) > 40 &&
                 Math.abs(dx) > Math.abs(dy)) {
-                if (dx < 0) { galleryStep(1); } else { galleryStep(-1); }
+                var forward = dx < 0 ? 1 : -1;
+                if (navConfig.readerRtl) { forward = -forward; }
+                galleryStep(forward);
             } else if (mode !== 'swipe' &&
                        Math.abs(dx) < 12 && Math.abs(dy) < 12) {
                 var w = stage.clientWidth || stage.offsetWidth || 1;
-                if (start.x < w / 2) { galleryStep(-1); }
-                else { galleryStep(1); }
+                var tapForward = start.x >= w / 2 ? 1 : -1;
+                if (navConfig.readerRtl) { tapForward = -tapForward; }
+                galleryStep(tapForward);
             }
             start = null;
         }, { passive: true });
@@ -9064,6 +10308,7 @@
             (detailState.data && detailState.data.title) || aid;
         galleryClearStage(loadingText || '正在加载章节信息…');
         $('gallery').classList.remove('hidden');
+        applyNativeReaderSession(true);
         setGalleryChapterButton();
         setStatus('加载中', 'info');
         callNative({
@@ -9393,6 +10638,10 @@
             if (el) { el.textContent = '正在清除缓存…'; }
         });
     }
+    $('btn-storage-report').addEventListener('click', requestStorageReport);
+    $('btn-storage-select-all').addEventListener(
+        'click', toggleAllStorageCandidates);
+    $('btn-storage-clean').addEventListener('click', askStorageCleanup);
 
     $('cfg-applock').addEventListener('change', function () {
         var want = this.checked;
@@ -9613,39 +10862,122 @@
         );
     });
 
-    $('btn-save-cfg').addEventListener('click', function () {
-        callNative({
-            action: 'setConfig',
-            config: {
-                export_mode: $('cfg-export').value,
-                image_suffix: $('cfg-suffix').value,
-                save_cover_file: $('cfg-save-cover').checked,
-                detail_cover_long_press:
-                    $('cfg-detail-cover-long-press').checked,
-                metadata_comicinfo: $('cfg-meta-comicinfo').checked,
-                metadata_calibre: $('cfg-meta-calibre').checked,
-                client_impl: $('cfg-client').value,
-                normalize_zh: $('cfg-zh').value,
-                retry_times: parseInt($('cfg-retry').value, 10) || 0,
-                photo_thread: parseInt($('cfg-photo').value, 10) || 2,
-                image_thread: parseInt($('cfg-image').value, 10) || 30,
-                delete_images_after_export: $('cfg-cleanup').checked,
-                bottom_tabs: ['bottom-0', 'bottom-1', 'bottom-2']
-                    .map(function (id) { return $(id).value; })
-                    .filter(Boolean),
-                quick_icons: ['quick-0', 'quick-1', 'quick-2']
-                    .map(function (id) { return $(id).value; })
-                    .filter(Boolean).concat('all'),
-                reader_mode: $('cfg-reader-mode').value,
-                long_scroll: $('cfg-long-scroll').checked
-            }
-        });
+    function saveSettingsForm() {
+        var config = {
+            export_mode: $('cfg-export').value,
+            image_suffix: $('cfg-suffix').value,
+            save_cover_file: $('cfg-save-cover').checked,
+            detail_cover_long_press:
+                $('cfg-detail-cover-long-press').checked,
+            metadata_comicinfo: $('cfg-meta-comicinfo').checked,
+            metadata_calibre: $('cfg-meta-calibre').checked,
+            client_impl: $('cfg-client').value,
+            normalize_zh: $('cfg-zh').value,
+            retry_times: parseInt($('cfg-retry').value, 10) || 0,
+            photo_thread: parseInt($('cfg-photo').value, 10) || 2,
+            image_thread: parseInt($('cfg-image').value, 10) || 30,
+            delete_images_after_export: $('cfg-cleanup').checked,
+            bottom_tabs: ['bottom-0', 'bottom-1', 'bottom-2']
+                .map(function (id) { return $(id).value; })
+                .filter(Boolean),
+            quick_icons: ['quick-0', 'quick-1', 'quick-2']
+                .map(function (id) { return $(id).value; })
+                .filter(Boolean).concat('all'),
+            reader_mode: $('cfg-reader-mode').value,
+            long_scroll: $('cfg-long-scroll').checked,
+            oracle_api_base: ($('cfg-agent-base').value || '').trim(),
+            oracle_api_model: ($('cfg-agent-model').value || '').trim()
+        };
+        var agentKey = ($('cfg-agent-key').value || '').trim();
+        if (agentKey) { config.oracle_api_key = agentKey; }
+        callNative({ action: 'setConfig', config: config });
+        $('cfg-agent-key').value = '';
         toast('设置已保存');
+    }
+
+    $('btn-save-cfg').addEventListener('click', saveSettingsForm);
+    $('btn-agent-save').addEventListener('click', saveSettingsForm);
+
+    $('btn-agent-model-detect').addEventListener('click', function () {
+        var apiBase = ($('cfg-agent-base').value || '').trim();
+        var apiKey = ($('cfg-agent-key').value || '').trim();
+        if (!apiBase) {
+            $('cfg-agent-key-state').textContent = '请先填写 API 地址。';
+            $('cfg-agent-base').focus();
+            return;
+        }
+        if (!apiKey && !oracleState.apiKeyStored) {
+            $('cfg-agent-key-state').textContent = '请先填写 API Key。';
+            $('cfg-agent-key').focus();
+            return;
+        }
+        setAgentModelDetectBusy(true);
+        $('cfg-agent-key-state').textContent = '正在读取接口模型列表…';
+        var request = { action: 'oracleModelDetect', apiBase: apiBase };
+        if (apiKey) { request.apiKey = apiKey; }
+        callNative(request);
+    });
+
+    $('btn-agent-key-clear').addEventListener('click', function () {
+        openConfirm(
+            '清除本子之神 Agent 的 API Key？\n\n清除后会回到本地严格检索。',
+            '清除 API Key',
+            function () {
+                callNative({ action: 'oracleApiKeyClear' });
+            }
+        );
     });
 
     // 书架 / 目录 / 收藏 / 批量管理
     $('btn-lib-refresh').addEventListener('click', refreshLibrary);
     $('btn-lib-manage').addEventListener('click', toggleLibraryManage);
+    $('lib-search').addEventListener('input', function () {
+        libraryFilterState.query = this.value || '';
+        if (libraryState.manage) {
+            libraryState.checked = {};
+            refreshLibManageBar();
+        }
+        onLibrary({ items: libraryState.items });
+    });
+    $('btn-lib-clear-search').addEventListener('click', function () {
+        $('lib-search').value = '';
+        libraryFilterState.query = '';
+        if (libraryState.manage) {
+            libraryState.checked = {};
+            refreshLibManageBar();
+        }
+        onLibrary({ items: libraryState.items });
+        try { $('lib-search').focus(); } catch (e) {}
+    });
+    $('lib-status-filters').addEventListener('click', function (ev) {
+        var button = ev.target && ev.target.closest
+            ? ev.target.closest('[data-lib-status]') : null;
+        if (!button) { return; }
+        libraryFilterState.status = button.dataset.libStatus || 'all';
+        Array.prototype.forEach.call(
+            this.querySelectorAll('[data-lib-status]'),
+            function (item) {
+                item.classList.toggle('active', item === button);
+            }
+        );
+        if (libraryState.manage) {
+            libraryState.checked = {};
+            refreshLibManageBar();
+        }
+        onLibrary({ items: libraryState.items });
+    });
+    $('lib-format').addEventListener('change', function () {
+        libraryFilterState.format = this.value || 'all';
+        if (libraryState.manage) {
+            libraryState.checked = {};
+            refreshLibManageBar();
+        }
+        onLibrary({ items: libraryState.items });
+    });
+    $('lib-sort').addEventListener('change', function () {
+        libraryFilterState.sort = this.value || 'recent';
+        onLibrary({ items: libraryState.items });
+    });
     $('btn-migrate-scan').addEventListener('click', function () {
         migrateLibrary('scan');
     });
@@ -9653,6 +10985,16 @@
         migrateLibrary('folder');
     });
     $('library-list').addEventListener('click', function (ev) {
+        var reset = ev.target && ev.target.closest
+            ? ev.target.closest('[data-lib-reset-filters]') : null;
+        if (reset) {
+            ev.preventDefault();
+            resetLibraryFilters();
+            libraryState.checked = {};
+            refreshLibManageBar();
+            onLibrary({ items: libraryState.items });
+            return;
+        }
         var trigger = ev.target && ev.target.closest
             ? ev.target.closest('[data-lib-migrate]') : null;
         if (!trigger) { return; }
@@ -9773,17 +11115,86 @@
             scanFeedViewport();
         });
     }, { passive: true });
-    $('btn-lib-open-dir').addEventListener('click', function () {
-        // 直接调原生层打开系统文件管理器；旧桥回退到 openDir 动作
-        if (window.Android && typeof window.Android.openDownloadFolder === 'function') {
-            window.Android.openDownloadFolder();
+    $('btn-lib-open-dir').addEventListener('click', askOpenDownloadFolder);
+    $('btn-folder-back').addEventListener('click', handleDownloadFolderBack);
+    $('btn-choose-dir').addEventListener('click', function () {
+        if (window.Android &&
+                typeof window.Android.chooseDownloadFolder === 'function') {
+            setDownloadDirPickerBusy(true);
+            window.Android.chooseDownloadFolder();
         } else {
-            callNative({ action: 'openDir' });
+            toast('当前环境不支持系统目录选择');
         }
     });
 
     // 阅读器
     $('gallery-close').addEventListener('click', closeGallery);
+    $('gallery-settings-open').addEventListener('click', function () {
+        openReaderSettings(this);
+    });
+    $('reader-settings-close').addEventListener('click', function () {
+        closeReaderSettings(true);
+    });
+    $('reader-settings-scrim').addEventListener('click', function () {
+        closeReaderSettings(true);
+    });
+    $('reader-layout-options').addEventListener('click', function (ev) {
+        var button = ev.target && ev.target.closest
+            ? ev.target.closest('[data-reader-layout]') : null;
+        if (!button) { return; }
+        navConfig.readerLayout =
+            button.dataset.readerLayout === 'dual' ? 'dual' : 'single';
+        galleryState.index = galleryAlignIndex(galleryState.index);
+        syncReaderSettingsControls();
+        if (!$('gallery').classList.contains('hidden')) {
+            renderGallery();
+        }
+        applyNativeReaderSession(true);
+        schedulePersistReaderSettings();
+        scheduleSaveProgress();
+    });
+    $('reader-direction-options').addEventListener('click', function (ev) {
+        var button = ev.target && ev.target.closest
+            ? ev.target.closest('[data-reader-rtl]') : null;
+        if (!button) { return; }
+        navConfig.readerRtl = button.dataset.readerRtl === 'true';
+        syncReaderSettingsControls();
+        if (!$('gallery').classList.contains('hidden')) {
+            renderGallery();
+        }
+        schedulePersistReaderSettings();
+    });
+    $('reader-orientation-options').addEventListener('click', function (ev) {
+        var button = ev.target && ev.target.closest
+            ? ev.target.closest('[data-reader-orientation]') : null;
+        if (!button) { return; }
+        var orientation = button.dataset.readerOrientation || 'auto';
+        navConfig.readerOrientation =
+            (orientation === 'portrait' || orientation === 'landscape') ?
+                orientation : 'auto';
+        syncReaderSettingsControls();
+        applyNativeReaderSession(true);
+        schedulePersistReaderSettings();
+    });
+    $('reader-brightness').addEventListener('input', function () {
+        navConfig.readerBrightness =
+            Math.max(0.05, Math.min(1, Number(this.value) / 100));
+        syncReaderSettingsControls();
+        applyNativeReaderSession(true);
+        schedulePersistReaderSettings();
+    });
+    $('btn-reader-brightness-system').addEventListener('click', function () {
+        navConfig.readerBrightness = -1;
+        syncReaderSettingsControls();
+        applyNativeReaderSession(true);
+        schedulePersistReaderSettings();
+        toast('阅读亮度已改为跟随系统');
+    });
+    $('reader-volume-keys').addEventListener('change', function () {
+        navConfig.readerVolumeKeys = !!this.checked;
+        applyNativeReaderSession(true);
+        schedulePersistReaderSettings();
+    });
     $('gallery-prev').addEventListener('click', function () { galleryStep(-1); });
     $('gallery-next').addEventListener('click', function () { galleryStep(1); });
     $('btn-gallery-jump').addEventListener('click', function () {
@@ -10617,7 +12028,9 @@ $('btn-home-refresh').addEventListener('click', function () {
     var CHROME_SMOOTH_TAU = 35;
     var CHROME_SMOOTH_EPSILON = 0.002;
     var CHROME_TOP_SELECTOR = '.page-head, .seg-wrap, .search-head, .banner, ' +
-        '.oracle-result-tools, .discovery-filter-bar';
+        '.discovery-filter-bar';
+    var BOTTOM_CHROME_SELECTOR = '.page-foot, .oracle-input-row';
+    var ORACLE_TOOLS_STICKY_TOP = 8;
     var chromeTestMode = !!window.__jmChromeTest;
     var pageEls = Array.prototype.slice.call(document.querySelectorAll('.page'));
     if (!pageEls.length) { return; }
@@ -10633,6 +12046,11 @@ $('btn-home-refresh').addEventListener('click', function () {
     var homeRefreshBtn = document.getElementById('btn-home-refresh');
     var homeRefreshMetrics = null;
     var homeRefreshLastY = null;
+    var oraclePage = document.getElementById('page-oracle');
+    var oracleResultTools = oraclePage
+        ? oraclePage.querySelector('.oracle-result-tools') : null;
+    var oracleToolsMetrics = null;
+    var oracleToolsLastY = null;
     var scheduled = [];
     var frame = 0;
     var scrollQueue = [];
@@ -10735,6 +12153,62 @@ $('btn-home-refresh').addEventListener('click', function () {
         }
     }
 
+    function measureOracleResultTools(page) {
+        if (!oracleResultTools) { return; }
+        if (page !== oraclePage || !isVisible(oracleResultTools)) {
+            oracleToolsMetrics = null;
+            oracleToolsLastY = null;
+            removeChromeTransform(oracleResultTools);
+            return;
+        }
+        oracleToolsLastY = null;
+        oracleToolsMetrics = {
+            // WebView 已经按系统栏 inset 留过边，8px 与首页刷新圆钮的顶部
+            // 安全距离一致。offsetTop 不受页面入场 WAAPI transform 影响。
+            restY: Math.max(0, oracleResultTools.offsetTop + page.offsetTop),
+            stickyTop: ORACLE_TOOLS_STICKY_TOP
+        };
+    }
+
+    function updateOracleResultToolsForPage(page) {
+        if (!oracleResultTools || !oracleToolsMetrics) { return; }
+        var restY = oracleToolsMetrics.restY;
+        var y = 0;
+        if (page === oraclePage && page === activePage &&
+                !suspended && !prefersReducedMotion()) {
+            var chrome = stateFor(page);
+            var topDistance = chrome.metrics
+                ? Number(chrome.metrics.topDistance) || 0 : 0;
+            if (chrome.target && topDistance > 0) {
+                y = Math.max(
+                    oracleToolsMetrics.stickyTop - restY,
+                    -chrome.progress * topDistance
+                );
+                y = Math.min(0, y);
+            }
+        }
+        y = Math.round(y * 100) / 100;
+        if (oracleToolsLastY === y) { return; }
+        oracleToolsLastY = y;
+        if (y) {
+            oracleResultTools.style.transform =
+                'translate3d(0,' + y.toFixed(2) + 'px,0)';
+        } else {
+            removeChromeTransform(oracleResultTools);
+        }
+        if (chromeTestMode && oraclePage) {
+            oraclePage.setAttribute('data-jm-oracle-tools-y', y.toFixed(2));
+            oraclePage.setAttribute(
+                'data-jm-oracle-tools-rest',
+                restY.toFixed(2)
+            );
+            oraclePage.setAttribute(
+                'data-jm-oracle-tools-sticky-top',
+                oracleToolsMetrics.stickyTop.toFixed(2)
+            );
+        }
+    }
+
     function refreshChromeElements(page) {
         var st = stateFor(page);
         (st.topEls || []).forEach(removeChromeTransform);
@@ -10743,10 +12217,13 @@ $('btn-home-refresh').addEventListener('click', function () {
             page.querySelectorAll(CHROME_TOP_SELECTOR)
         );
         st.bottomEls = Array.prototype.slice.call(
-            page.querySelectorAll('.page-foot')
+            page.querySelectorAll(BOTTOM_CHROME_SELECTOR)
         );
         st.topEls.forEach(removeChromeTransform);
         st.bottomEls.forEach(removeChromeTransform);
+        if (page === oraclePage) {
+            removeChromeTransform(oracleResultTools);
+        }
         if (tabbar) { removeChromeTransform(tabbar); }
     }
 
@@ -10779,9 +12256,12 @@ $('btn-home-refresh').addEventListener('click', function () {
     function bottomChromeFor(page) {
         var els = [];
         if (tabbar && isBottomChromeVisible(tabbar)) { els.push(tabbar); }
-        Array.prototype.forEach.call(page.querySelectorAll('.page-foot'), function (el) {
-            if (isBottomChromeVisible(el)) { els.push(el); }
-        });
+        Array.prototype.forEach.call(
+            page.querySelectorAll(BOTTOM_CHROME_SELECTOR),
+            function (el) {
+                if (isBottomChromeVisible(el)) { els.push(el); }
+            }
+        );
         return els;
     }
 
@@ -10815,6 +12295,7 @@ $('btn-home-refresh').addEventListener('click', function () {
             }
         }
         updateHomeRefreshForPage(page);
+        updateOracleResultToolsForPage(page);
         if (chromeTestMode) {
             page.setAttribute('data-jm-chrome-progress', progress.toFixed(3));
             page.setAttribute(
@@ -10928,7 +12409,10 @@ $('btn-home-refresh').addEventListener('click', function () {
         var isActive = page === activePage;
         // 测量期间先清除位移，避免把上一帧的 transform 算进安全距离。
         if (isActive) { refreshChromeElements(page); }
-        if (isActive) { measureHomeRefresh(page); }
+        if (isActive) {
+            measureHomeRefresh(page);
+            measureOracleResultTools(page);
+        }
         var items = targetsFor(page);
         // 先去回自己写入的内联值，才能按正常文档流测量当前顶栏高度。
         items.forEach(clearTarget);
@@ -11152,7 +12636,7 @@ $('btn-home-refresh').addEventListener('click', function () {
                 page.querySelectorAll(
                     '.page-head, .seg-wrap, .search-head, .banner, ' +
                     '.oracle-result-tools, .discovery-filter-bar, ' +
-                    '.feed-pane, .page-foot'
+                    '.feed-pane, .page-foot, .oracle-input-row'
                 ),
                 function (el) { observed.push(el); }
             );

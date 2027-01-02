@@ -123,6 +123,57 @@ const mockBridge = `
     const feedBatch = (round) => items(round === 0 ? 'f' : 'g', round * 10);
     const emit = (obj) => setTimeout(() => window.jmOnEvent(JSON.stringify(obj)), 0);
     window.Android = {
+        openDownloadFolder() {
+            window.__nativeCalls.push({ action: 'openDownloadFolder' });
+            emit({
+                kind: 'downloadFolderBrowser',
+                path: '/mock/Download/JMComic',
+                relativePath: '',
+                parentPath: '',
+                entries: [
+                    {
+                        name: 'album', relativePath: 'album',
+                        directory: true
+                    },
+                    {
+                        name: 'cover.jpg', relativePath: 'cover.jpg',
+                        directory: false, size: 2048
+                    }
+                ]
+            });
+        },
+        browseDownloadFolder(relativePath) {
+            window.__nativeCalls.push({
+                action: 'browseDownloadFolder', relativePath
+            });
+            emit({
+                kind: 'downloadFolderBrowser',
+                path: relativePath
+                    ? '/mock/Download/JMComic/' + relativePath
+                    : '/mock/Download/JMComic',
+                relativePath: String(relativePath || ''),
+                parentPath: '',
+                entries: []
+            });
+        },
+        openDownloadFile(relativePath) {
+            window.__nativeCalls.push({
+                action: 'openDownloadFile', relativePath
+            });
+        },
+        chooseDownloadFolder() {
+            window.__nativeCalls.push({ action: 'chooseDownloadFolder' });
+            emit({
+                kind: 'downloadDirChanging',
+                path: '/mock/Download/JMComic',
+                message: '正在切换下载目录…'
+            });
+            emit({
+                kind: 'downloadDirChanged',
+                path: '/mock/Download/JMComic',
+                migrated: true
+            });
+        },
         call(raw) {
             const req = JSON.parse(raw);
             window.__nativeCalls.push(req);
@@ -213,6 +264,152 @@ try {
     assert(nav.bottomOptions.includes('history'));
     assert(!nav.bottomOptions.includes('feed'));
     assert(!nav.bottomOptions.includes('profile'));
+
+    await cdp.evaluate(`
+        window.jmOnEvent(JSON.stringify({
+            kind: 'downloadDirWarning',
+            message: '原下载目录当前无法访问，已临时使用应用专属目录。'
+        }));
+    `);
+    await sleep(80);
+    const dirWarning = await cdp.evaluate(`({
+        shown: document.getElementById('banner').classList.contains('show'),
+        text: document.getElementById('banner').textContent
+    })`);
+    assert.equal(dirWarning.shown, true, JSON.stringify(dirWarning));
+    assert(dirWarning.text.includes('原下载目录当前无法访问'),
+        JSON.stringify(dirWarning));
+    await cdp.evaluate(`
+        window.jmOnEvent(JSON.stringify({
+            kind: 'downloadDirChanged',
+            path: '/mock/Download/JMComic',
+            migrated: false
+        }));
+    `);
+    await sleep(60);
+    assert.equal(
+        await cdp.evaluate(
+            "document.getElementById('banner').classList.contains('show')"),
+        false,
+        'download directory warning clears after directory becomes usable',
+    );
+
+    await cdp.evaluate(`
+        document.querySelector('#tabbar .pt-tab[data-key="profile"]').click();
+        window.__nativeCalls = [];
+        document.getElementById('btn-profile-settings').click();
+        document.getElementById('btn-choose-dir').click();
+    `);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('cfg-dir').value === '/mock/Download/JMComic'"),
+        'download directory picker');
+    const dirPicker = await cdp.evaluate(`({
+        value: document.getElementById('cfg-dir').value,
+        disabled: document.getElementById('btn-choose-dir').disabled,
+        called: window.__nativeCalls.some((x) => x.action === 'chooseDownloadFolder')
+    })`);
+    assert.equal(dirPicker.value, '/mock/Download/JMComic');
+    assert.equal(dirPicker.disabled, false);
+    assert.equal(dirPicker.called, true);
+
+    await cdp.evaluate(`
+        window.__nativeCalls = [];
+        document.querySelector('#tabbar .pt-tab[data-key="library"]').click();
+        document.getElementById('btn-lib-open-dir').click();
+    `);
+    await waitFor(
+        () => cdp.evaluate(
+            "document.activeElement && document.activeElement.id === 'modal-box'"),
+        'confirmation dialog focus');
+    const folderConfirm = await cdp.evaluate(`({
+        open: !document.getElementById('modal').classList.contains('hidden'),
+        text: document.getElementById('modal-text').textContent,
+        action: document.getElementById('modal-ok').textContent,
+        primary: document.getElementById('modal-ok').classList.contains('primary'),
+        inert: document.querySelector('main.screen').hasAttribute('inert'),
+        called: window.__nativeCalls.some((x) => x.action === 'openDownloadFolder')
+    })`);
+    assert.equal(folderConfirm.open, true);
+    assert(folderConfirm.text.includes('前往下载文件夹？'));
+    assert(folderConfirm.text.includes('/mock/Download/JMComic'));
+    assert.equal(folderConfirm.action, '前往');
+    assert.equal(folderConfirm.primary, true);
+    assert.equal(folderConfirm.inert, true);
+    assert.equal(folderConfirm.called, false);
+
+    await cdp.evaluate(
+        "document.dispatchEvent(new KeyboardEvent('keydown', " +
+        "{ key: 'Escape', bubbles: true, cancelable: true }))");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('modal').classList.contains('hidden') && " +
+            "!document.querySelector('main.screen').hasAttribute('inert')"),
+        'confirmation dialog escape close',
+    );
+    await cdp.evaluate("document.getElementById('btn-lib-open-dir').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.activeElement && document.activeElement.id === 'modal-box'"),
+        'confirmation dialog reopen focus');
+    await cdp.evaluate("document.getElementById('modal-ok').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "!document.getElementById('folder-browser').classList.contains('hidden')"),
+        'download folder direct page',
+    );
+    await waitFor(
+        () => cdp.evaluate(
+            "document.activeElement && document.activeElement.id === 'btn-folder-back'"),
+        'download folder focus');
+    const folderRoot = await cdp.evaluate(`({
+        modalHidden: document.getElementById('modal').classList.contains('hidden'),
+        path: document.getElementById('folder-path').textContent,
+        count: document.getElementById('folder-count').textContent,
+        entries: document.querySelectorAll('#folder-list .folder-entry').length,
+        hasSystemOpen: document.getElementById('folder-browser').textContent
+            .includes('系统打开'),
+        inert: document.querySelector('main.screen').hasAttribute('inert'),
+        called: window.__nativeCalls.some((x) => x.action === 'openDownloadFolder')
+    })`);
+    assert.equal(folderRoot.modalHidden, true);
+    assert.equal(folderRoot.path, '/mock/Download/JMComic');
+    assert.equal(folderRoot.count, '2 项');
+    assert.equal(folderRoot.entries, 2);
+    assert.equal(folderRoot.hasSystemOpen, false);
+    assert.equal(folderRoot.inert, true);
+    assert.equal(folderRoot.called, true);
+
+    await cdp.evaluate("document.querySelector('#folder-list .folder-entry').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('folder-path').textContent.endsWith('/album')"),
+        'download folder subdirectory',
+    );
+    await cdp.evaluate("document.getElementById('btn-folder-back').click()");
+    await waitFor(
+        () => cdp.evaluate(
+            "document.getElementById('folder-path').textContent === '/mock/Download/JMComic'"),
+        'download folder parent',
+    );
+    await cdp.evaluate("document.getElementById('btn-folder-back').click()");
+    assert.equal(
+        await cdp.evaluate(
+            "document.getElementById('folder-browser').classList.contains('hidden')"),
+        true,
+        'download folder closes at root',
+    );
+    const accessibility = await cdp.evaluate(`({
+        mainInert: document.querySelector('main.screen').hasAttribute('inert'),
+        viewportAllowsZoom: !document.querySelector('meta[name="viewport"]')
+            .getAttribute('content').includes('maximum-scale'),
+        smallButtonMinHeight: parseFloat(
+            getComputedStyle(document.getElementById('btn-lib-open-dir')).minHeight)
+    })`);
+    assert.equal(accessibility.mainInert, false);
+    assert.equal(accessibility.viewportAllowsZoom, true);
+    assert(accessibility.smallButtonMinHeight >= 44,
+        JSON.stringify(accessibility));
 
     await cdp.evaluate(`
         window.__nativeCalls = [];

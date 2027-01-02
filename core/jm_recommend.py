@@ -315,7 +315,9 @@ def collect_interest_terms(favorites=None, history_entries=None,
 
 def collect_interest_profile(favorites=None, history_entries=None,
                              liked_entries=None, progress_entries=None,
-                             searches=None, max_terms=8):
+                             searches=None, max_terms=8,
+                             cloud_favorites=None, cloud_history=None,
+                             cloud_tracking=None):
     """按信号强度汇总推荐词，并保留可展示的来源理由。
 
     返回按综合权重排序的 ``[{'type','term','reason','score'}, ...]``。
@@ -361,9 +363,33 @@ def collect_interest_profile(favorites=None, history_entries=None,
             reason_priority[key] = priority
             reasons[key] = reason
 
+    # 云端收藏表示账号长期兴趣，优先于仅保存在单台设备上的本地收藏。
+    # 同一本子同时存在于两端时只计云端一次，避免重复放大。
+    cloud_favorites = list(cloud_favorites or [])
+    cloud_favorite_ids = {
+        str(entry.get('id') or '').strip()
+        for entry in cloud_favorites
+        if isinstance(entry, dict) and str(entry.get('id') or '').strip()
+    }
+    for entry in cloud_favorites:
+        if not isinstance(entry, dict):
+            continue
+        for tag in entry.get('tags') or []:
+            _add('tag', tag, 6.2,
+                 '因为你的云收藏「{}」'.format(_term(tag)), 63)
+        for author in entry.get('authors') or []:
+            _add('author', author, 4.1,
+                 '因为你的云收藏有 作者「{}」'.format(_term(author)), 62)
+        title = _search_title(entry.get('title'))
+        if title:
+            _add('site', title, 1.6,
+                 '因为你的云收藏「{}」'.format(title), 56)
+
     # 收藏是最稳定的长期兴趣；标签权重高于作者，标题只作温和补充。
     for entry in favorites or []:
         if not isinstance(entry, dict):
+            continue
+        if str(entry.get('id') or '').strip() in cloud_favorite_ids:
             continue
         for tag in entry.get('tags') or []:
             _add('tag', tag, 6.0,
@@ -388,10 +414,53 @@ def collect_interest_profile(favorites=None, history_entries=None,
             _add('site', title, 1.8,
                  '因为你标记了感兴趣「{}」'.format(title), 54)
 
+    # 云端观看历史跨设备可用，作为比本机历史更稳定的近期兴趣。
+    cloud_history = list(cloud_history or [])
+    cloud_history_ids = {
+        str(entry.get('id') or '').strip()
+        for entry in cloud_history
+        if isinstance(entry, dict) and str(entry.get('id') or '').strip()
+    }
+    for index, entry in enumerate(cloud_history[:40]):
+        if not isinstance(entry, dict):
+            continue
+        decay = max(0.45, 1.0 - index * 0.025)
+        for tag in entry.get('tags') or []:
+            tag = _term(tag)
+            _add('tag', tag, 3.8 * decay,
+                 '因为你的云端观看记录「{}」'.format(tag), 45)
+        for author in entry.get('authors') or []:
+            author = _term(author)
+            _add('author', author, 2.7 * decay,
+                 '因为你的云端观看记录有 作者「{}」'.format(author), 44)
+        title = _search_title(entry.get('title'))
+        if title:
+            _add('site', title, 0.7 * decay,
+                 '因为你在云端看过「{}」'.format(title), 40)
+
+    # 追更代表持续关注的系列；只按标签/作者找相似作品，精确 ID 会被推荐流排除。
+    for entry in cloud_tracking or []:
+        if not isinstance(entry, dict):
+            continue
+        for tag in entry.get('tags') or []:
+            tag = _term(tag)
+            _add('tag', tag, 3.2,
+                 '因为你在云端追更「{}」'.format(tag), 48)
+        for author in entry.get('authors') or []:
+            author = _term(author)
+            _add('author', author, 2.1,
+                 '因为你在云端追更 作者「{}」'.format(author), 47)
+        title = _search_title(entry.get('title'))
+        if title:
+            _add('site', title, 0.6,
+                 '因为你在云端追更「{}」'.format(title), 39)
+
     # 最近打开的详情/阅读记录最贴近当前心情，越新权重越高。
     history_entries = list(history_entries or [])
     for index, entry in enumerate(history_entries[:40]):
         if not isinstance(entry, dict):
+            continue
+        if str(entry.get('id') or '').strip() in cloud_history_ids:
             continue
         decay = max(0.4, 1.0 - index * 0.025)
         for tag in entry.get('tags') or []:

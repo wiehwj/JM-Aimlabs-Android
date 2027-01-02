@@ -113,7 +113,7 @@ const mockBridge = `
                 emit({ kind: 'authStatus', auth: status() });
             }
         },
-        appVersion() { return '4.1.0'; },
+        appVersion() { return '4.2.0'; },
         isReady() { return true; },
         isAppLockEnabled() { return false; }
     };

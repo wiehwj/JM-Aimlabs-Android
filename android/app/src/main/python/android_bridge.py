@@ -67,8 +67,14 @@ android_bridge —— Chaquopy 桥接层。
                                          "coverUrl","viewedAt","progress"}, ...]}
     {"kind": "historyRemoved", "id": "...", "ok": true}
     {"kind": "historyCleared", "count": n}
-    {"kind": "feed",           "items": [...], "seq": n, "done": bool}
+    {"kind": "feed",           "items": [...], "seq": n, "done": bool,
+                               "recycled": bool}
     {"kind": "feedError",      "seq": n, "message": "..."}
+    {"kind": "downloadDirChanging", "path": "/...", "message": "..."}
+    {"kind": "downloadDirChanged",  "path": "/...", "migrated": bool}
+    {"kind": "downloadDirError",    "message": "..."}
+    {"kind": "downloadDirCancelled"}
+    {"kind": "downloadDirBusy",     "message": "..."}
     {"kind": "readerProgress", "key": "local:123", "progress": {...}}
     {"kind": "openFile",       "path": "相对下载目录的路径"}
     {"kind": "config",   "config": {...}}
@@ -78,6 +84,11 @@ android_bridge —— Chaquopy 桥接层。
     {"kind": "authError", "message": "..."}
     {"kind": "cloudResult", "action": "cloudFavorites", "result": {...}}
     {"kind": "cloudError",  "action": "cloudFavorites", "message": "..."}
+    {"kind": "storageReport", "downloadBytes": n, "cacheBytes": n,
+     "totalBytes": n, "categories": [...], "candidates": [...]}
+    {"kind": "storageCleaned", "freed": n, "deleted": [...],
+     "failures": [...], "message": "..."}
+    {"kind": "storageError", "message": "..."}
     {"kind": "error",    "message": "..."}
 
 请求协议（JS → Python）
@@ -139,6 +150,8 @@ android_bridge —— Chaquopy 桥接层。
     {"action": "readerProgressSave", "id": "350234", "scope": "local|online",
      "index": 3, "total": 20, "chapter": 0, "chapterTotal": 5,
      "mode": "paged|scroll", "scrollRatio": 0.42}
+    {"action": "storageReport"}
+    {"action": "storageCleanup", "ids": ["duplicate:...", "cache:..."]}
     {"action": "onlineRead", "id": "350234", "photoIndex": 0,
      "resume": true, "seq": n}
     {"action": "onlinePageRequest", "seq": n, "pageIndex": 4}
@@ -151,6 +164,7 @@ android_bridge —— Chaquopy 桥接层。
 
 import collections
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -210,6 +224,10 @@ _emitter = None
 _download_dir = None
 _app_files = None
 _lock = threading.Lock()
+_relocation_lock = threading.Lock()
+_storage_lock = threading.Lock()
+_relocation_active = False
+_RELOCATION_MARKER_FILE = 'download_dir_relocation.json'
 
 _state = {
     'running': False,       # 是否有下载在进行
@@ -293,6 +311,8 @@ def _load_config():
             data = json.load(f)
         if isinstance(data, dict):
             for k, v in data.items():
+                if k == 'oracle_api_key':
+                    continue
                 if v is not None or k == 'normalize_zh':
                     cfg[k] = v
     except Exception:
@@ -319,11 +339,53 @@ def _load_config():
 
 
 def _save_config(cfg):
+    tmp = ''
     try:
-        with open(_config_path, 'w', encoding='utf-8') as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        safe = dict(cfg or {})
+        safe.pop('oracle_api_key', None)
+        folder = os.path.dirname(os.path.abspath(_config_path))
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        tmp = '{}.tmp.{}.{}'.format(
+            _config_path, os.getpid(), threading.get_ident())
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(safe, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, _config_path)
+        return True
     except Exception as e:
         _log("保存设置失败：{}".format(e), 'WARN')
+        try:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def _public_config(cfg=None):
+    """发给 WebView 的配置投影：永远不包含模型 API Key。"""
+    data = dict(cfg if isinstance(cfg, dict) else _service.config)
+    data.pop('oracle_api_key', None)
+    if _service is not None:
+        try:
+            status = _service.oracle_agent_status()
+        except Exception:
+            status = {}
+        data['oracle_api_key_set'] = bool(status.get('keyStored'))
+        data['oracle_api_configured'] = bool(status.get('configured'))
+        data['oracle_api_secure_storage'] = bool(
+            status.get('secureStorage'))
+        data['oracle_api_storage_backend'] = str(
+            status.get('storageBackend') or 'memory')
+        for key in (
+                'oracle_api_key', 'api_key', 'authorization'):
+            data.pop(key, None)
+    else:
+        data['oracle_api_key_set'] = False
+        data['oracle_api_configured'] = False
+    return data
 
 
 _DOWNLOAD_TASK_VERSION = 1
@@ -487,7 +549,19 @@ def init(emitter, download_dir, app_files_dir):
             library_path=os.path.join(app_files_dir, 'jmcomic_library.json'),
             userdata_path=os.path.join(app_files_dir, 'jmcomic_userdata.json'),
             session_path=os.path.join(app_files_dir, 'jmcomic_session.vault'),
+            agent_secret_path=os.path.join(
+                app_files_dir, 'jmcomic_agent_api.vault'),
         )
+
+        # 上次迁移在“新配置已落盘、旧副本尚未清理”之间被系统终止时，
+        # 启动阶段继续校验并清理；若启动目录仍是旧值则不会删除任何文件。
+        try:
+            marker = _read_relocation_marker()
+            if marker and os.path.realpath(marker.get('new') or '') == \
+                    os.path.realpath(_download_dir or ''):
+                finalize_download_dir_relocation()
+        except Exception as e:
+            _log("恢复上次目录迁移清理失败：{}".format(e), 'WARN')
 
         # 先登记旧下载和 .online 缓存，再清理阅读缓存；否则迁移来的
         # 在线阅读目录在首次启动时就可能被当作过期缓存删除。
@@ -506,7 +580,7 @@ def init(emitter, download_dir, app_files_dir):
             'messages': messages,
             'postman': _service.auto_postman_type(),
             'downloadDir': _download_dir,
-            'config': cfg,
+            'config': _public_config(cfg),
         })
         for m in messages:
             _log(m, 'WARN')
@@ -541,6 +615,376 @@ def shutdown():
             pass
 
 
+def _same_file_content(left, right, chunk_size=1024 * 1024):
+    """按大小 + SHA-256 比较两个普通文件；失败或任一异常均视为不同。"""
+    try:
+        left_stat = os.stat(left)
+        right_stat = os.stat(right)
+        if (not os.path.isfile(left) or not os.path.isfile(right) or
+                left_stat.st_size != right_stat.st_size):
+            return False
+        left_hash = hashlib.sha256()
+        right_hash = hashlib.sha256()
+        with open(left, 'rb') as lf, open(right, 'rb') as rf:
+            while True:
+                left_chunk = lf.read(chunk_size)
+                right_chunk = rf.read(chunk_size)
+                if not left_chunk and not right_chunk:
+                    break
+                if left_chunk != right_chunk:
+                    return False
+                left_hash.update(left_chunk)
+                right_hash.update(right_chunk)
+        return left_hash.digest() == right_hash.digest()
+    except Exception:
+        return False
+
+
+def _rollback_staged_copies(copied):
+    """只删除本次新建且仍与源文件一致的副本，源目录始终保留。"""
+    for source, destination in reversed(copied or []):
+        try:
+            if (os.path.isfile(destination) and
+                    _same_file_content(source, destination)):
+                os.remove(destination)
+        except Exception:
+            pass
+
+
+def _stage_migration(source, target):
+    """预检后复制到临时文件并校验，返回本次新建的 (源,目标) 列表。
+
+    此函数不修改、不删除源目录；调用方只有在配置与书架落盘成功后才允许
+    清理源文件，因此复制失败、进程中断或重试都不会丢掉唯一完好副本。
+    """
+    planned = []
+    total_bytes = 0
+    for directory, dirs, files in os.walk(source):
+        dirs.sort()
+        files.sort()
+        for name in dirs:
+            if os.path.islink(os.path.join(directory, name)):
+                raise RuntimeError("迁移目录包含符号链接，已停止")
+        relative_dir = os.path.relpath(directory, source)
+        target_dir = target if relative_dir == '.' else os.path.join(
+            target, relative_dir)
+        if os.path.lexists(target_dir) and not os.path.isdir(target_dir):
+            raise RuntimeError("目标目录存在同名文件，无法迁移：{}".format(
+                relative_dir[:100]))
+        for name in files:
+            src = os.path.join(directory, name)
+            if os.path.islink(src) or not os.path.isfile(src):
+                raise RuntimeError("迁移目录包含不支持的链接或特殊文件")
+            rel = os.path.relpath(src, source)
+            dst = os.path.join(target, rel)
+            if os.path.lexists(dst):
+                if os.path.islink(dst) or not os.path.isfile(dst):
+                    raise RuntimeError("目标目录存在同名文件夹或链接：{}".format(
+                        rel[:100]))
+                if not _same_file_content(src, dst):
+                    raise RuntimeError(
+                        "目标目录已有内容不同的同名文件：{}".format(rel[:100]))
+                continue
+            size = os.path.getsize(src)
+            planned.append((src, dst, rel, size))
+            total_bytes += size
+
+    os.makedirs(target, exist_ok=True)
+    if planned:
+        free = shutil.disk_usage(target).free
+        margin = 32 * 1024 * 1024
+        if free < total_bytes + margin:
+            raise RuntimeError(
+                "目标空间不足：需要约 {:.1f} MB，可用 {:.1f} MB".format(
+                    (total_bytes + margin) / 1048576.0,
+                    free / 1048576.0))
+
+    copied = []
+    for index, (src, dst, rel, _size) in enumerate(planned, 1):
+        parent = os.path.dirname(dst)
+        os.makedirs(parent, exist_ok=True)
+        tmp = os.path.join(
+            parent, '.jm-migrating-{}-{}-{}.tmp'.format(
+                os.getpid(), threading.get_ident(), index))
+        try:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
+            shutil.copy2(src, tmp)
+            with open(tmp, 'rb+') as probe:
+                os.fsync(probe.fileno())
+            if not _same_file_content(src, tmp):
+                raise RuntimeError("迁移副本校验失败：{}".format(rel[:100]))
+            if os.path.lexists(dst):
+                if (not os.path.islink(dst) and os.path.isfile(dst) and
+                        _same_file_content(src, dst)):
+                    os.remove(tmp)
+                    continue
+                raise RuntimeError("迁移期间目标出现同名文件：{}".format(
+                    rel[:100]))
+            os.replace(tmp, dst)
+            copied.append((src, dst))
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except Exception:
+                pass
+            _rollback_staged_copies(copied)
+            raise
+    return copied
+
+
+def _relocation_marker_path():
+    if not _app_files:
+        return ''
+    return os.path.join(_app_files, _RELOCATION_MARKER_FILE)
+
+
+def _write_relocation_marker(old_dir, new_dir):
+    path = _relocation_marker_path()
+    if not path:
+        return False
+    tmp = '{}.tmp.{}.{}'.format(path, os.getpid(), threading.get_ident())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'old': old_dir, 'new': new_dir}, f,
+                      ensure_ascii=False, separators=(',', ':'))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except Exception as e:
+        _log("写入目录迁移标记失败：{}".format(e), 'WARN')
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def _read_relocation_marker():
+    path = _relocation_marker_path()
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if (isinstance(data, dict) and os.path.isabs(str(data.get('old') or ''))
+                and os.path.isabs(str(data.get('new') or ''))):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _remove_relocation_marker():
+    path = _relocation_marker_path()
+    if path:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+
+
+def _cleanup_migrated_source(old_dir, new_dir):
+    """在源文件均与已验证目标一致时删除旧副本；有差异则保留。"""
+    old_real = os.path.realpath(os.path.abspath(old_dir))
+    new_real = os.path.realpath(os.path.abspath(new_dir))
+    if (not old_real or not new_real or old_real == new_real or
+            new_real.startswith(old_real + os.sep) or
+            old_real.startswith(new_real + os.sep)):
+        return False
+    # 清理完文件后、删除迁移标记前进程退出时，旧目录已经不存在。
+    # 此时应视为清理完成，否则残留标记会永久阻塞后续迁移。
+    if not os.path.exists(old_real):
+        return True
+    if not os.path.isdir(old_real):
+        return False
+    leftovers = []
+    for directory, dirs, files in os.walk(old_real):
+        dirs.sort()
+        files.sort()
+        for name in files:
+            src = os.path.join(directory, name)
+            rel = os.path.relpath(src, old_real)
+            dst = os.path.join(new_real, rel)
+            if (not os.path.islink(src) and os.path.isfile(src) and
+                    os.path.isfile(dst) and _same_file_content(src, dst)):
+                try:
+                    os.remove(src)
+                    continue
+                except Exception:
+                    pass
+            leftovers.append(rel)
+    for directory, _dirs, _files in os.walk(old_real, topdown=False):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass
+    if leftovers:
+        _log("目录迁移完成，但有 {} 个旧文件未清理（内容已变化或删除失败）".format(
+            len(leftovers)), 'WARN')
+        return False
+    return True
+
+
+def finalize_download_dir_relocation():
+    """由 Kotlin 在持久化新目录后调用，安全清理迁移源目录。"""
+    global _relocation_active
+    if not _relocation_lock.acquire(blocking=False):
+        return False
+    _relocation_active = True
+    try:
+        marker = _read_relocation_marker()
+        if not marker:
+            return False
+        old_dir = os.path.realpath(os.path.abspath(marker['old']))
+        new_dir = os.path.realpath(os.path.abspath(marker['new']))
+        current = os.path.realpath(os.path.abspath(_download_dir)) \
+            if _download_dir else ''
+        if current != new_dir:
+            return False
+        cleaned = _cleanup_migrated_source(old_dir, new_dir)
+        if cleaned:
+            _remove_relocation_marker()
+            _log("旧下载目录副本已校验并清理", 'INFO')
+        return cleaned
+    finally:
+        _relocation_active = False
+        _relocation_lock.release()
+
+
+def relocate_download_dir(path, migrate=True):
+    """切换 Android 下载目录，供 Kotlin 目录选择器调用。
+
+    可在同一后台调用中移动既有下载、封面和在线缓存；成功后同步 Python
+    全局目录、JmService、书架 JSON 与持久化设置。
+    """
+    global _download_dir, _relocation_active
+    if not _relocation_lock.acquire(blocking=False):
+        raise RuntimeError("已有下载目录迁移正在进行，请稍候")
+    _relocation_active = True
+    copied = []
+    config_state = [None]
+    try:
+        return _relocate_download_dir_locked(
+            path, migrate, copied, config_state)
+    finally:
+        _relocation_active = False
+        _relocation_lock.release()
+
+
+def _relocate_download_dir_locked(path, migrate, copied, config_state):
+    global _download_dir
+    raw = str(path or '').strip()
+    if not raw:
+        raise ValueError("下载目录不能为空")
+    if not os.path.isabs(raw):
+        raise ValueError("下载目录必须使用本机绝对路径")
+    new_dir = os.path.realpath(os.path.abspath(raw))
+    with _lock:
+        if _state.get('running'):
+            raise RuntimeError("下载进行中，请完成或取消后再更改下载目录")
+        with _online_lock:
+            if _online_state is not None:
+                raise RuntimeError("在线阅读进行中，请关闭阅读器后再更改下载目录")
+
+    old_dir = os.path.realpath(os.path.abspath(_download_dir)) \
+        if _download_dir else ''
+    pending = _read_relocation_marker()
+    if pending and old_dir:
+        pending_new = os.path.realpath(os.path.abspath(pending['new']))
+        if pending_new == old_dir:
+            if _cleanup_migrated_source(pending['old'], pending_new):
+                _remove_relocation_marker()
+            else:
+                raise RuntimeError(
+                    "上次迁移的旧副本仍有差异文件，请先处理后再切换目录")
+        else:
+            # 配置尚未真正切到新目录时，旧目录就是唯一有效副本，不能清理。
+            _remove_relocation_marker()
+    if old_dir and new_dir != old_dir:
+        if (new_dir.startswith(old_dir + os.sep) or
+                old_dir.startswith(new_dir + os.sep)):
+            raise ValueError("新旧下载目录不能互相包含，请选择独立文件夹")
+
+    os.makedirs(new_dir, exist_ok=True)
+    probe = os.path.join(new_dir, '.jm_write_test_{}'.format(os.getpid()))
+    try:
+        with open(probe, 'wb') as f:
+            f.write(b'ok')
+    finally:
+        try:
+            if os.path.exists(probe):
+                os.remove(probe)
+        except Exception:
+            pass
+
+    if new_dir == old_dir:
+        _emit({'kind': 'downloadDirChanged', 'path': new_dir,
+               'migrated': False})
+        return
+
+    _emit({
+        'kind': 'downloadDirChanging',
+        'path': new_dir,
+        'message': '正在迁移已有下载…' if migrate else '正在切换下载目录…',
+    })
+    svc = _service
+    marker_written = False
+    try:
+        if migrate and old_dir and os.path.isdir(old_dir):
+            copied[:] = _stage_migration(old_dir, new_dir)
+        if migrate and old_dir:
+            marker_written = _write_relocation_marker(old_dir, new_dir)
+            if not marker_written:
+                raise RuntimeError("无法保存迁移恢复标记，已保留源目录")
+
+        if svc is not None:
+            config_state[0] = svc.config.get('download_dir')
+            svc.config['download_dir'] = new_dir
+            lib = getattr(svc, 'library', None)
+            if lib is not None:
+                lib.set_download_root(
+                    new_dir, rewrite_from=old_dir if migrate else None)
+        if _config_path:
+            saved = _save_config(svc.config if svc is not None else {
+                'download_dir': new_dir,
+            })
+            if not saved:
+                raise RuntimeError("保存下载目录配置失败")
+    except Exception:
+        if svc is not None:
+            svc.config['download_dir'] = (
+                config_state[0] or old_dir or _download_dir)
+            lib = getattr(svc, 'library', None)
+            if lib is not None:
+                try:
+                    lib.set_download_root(
+                        old_dir or _download_dir,
+                        rewrite_from=new_dir if migrate else None)
+                except Exception:
+                    pass
+        _rollback_staged_copies(copied)
+        if marker_written:
+            _remove_relocation_marker()
+        raise
+
+    _download_dir = new_dir
+    _emit({
+        'kind': 'downloadDirChanged',
+        'path': new_dir,
+        'migrated': bool(migrate and old_dir),
+    })
+    _emit({'kind': 'config', 'config': _public_config()})
+    _emit({'kind': 'libraryChanged'})
+    _log("下载目录已切换：{}".format(new_dir), 'SUCCESS')
+    return new_dir
+
+
 # ----------------------------------------------------------------------
 # 请求分发
 # ----------------------------------------------------------------------
@@ -564,13 +1008,20 @@ def handle(payload):
         return
 
     action = req.get('action')
+    if _relocation_active and action not in ('getConfig', 'authStatus'):
+        _emit({'kind': 'error', 'message': '正在迁移下载目录，请稍候再试'})
+        return
     try:
         if action == 'probe':
             _do_probe()
         elif action == 'getConfig':
-            _emit({'kind': 'config', 'config': _service.config})
+            _emit({'kind': 'config', 'config': _public_config()})
         elif action == 'setConfig':
             _do_set_config(req.get('config') or {})
+        elif action == 'oracleModelDetect':
+            _do_oracle_model_detect(req)
+        elif action == 'oracleApiKeyClear':
+            _do_oracle_api_key_clear()
         elif action == 'authStatus':
             _do_auth_status()
         elif action == 'authLogin':
@@ -666,6 +1117,10 @@ def handle(payload):
             _do_cache_info(req)
         elif action == 'clearCache':
             _do_clear_cache(req)
+        elif action == 'storageReport':
+            _do_storage_report(req)
+        elif action == 'storageCleanup':
+            _do_storage_cleanup(req)
         elif action == 'history':
             _do_history(req)
         elif action == 'historyRemove':
@@ -688,6 +1143,9 @@ def _friendly(exc):
     low = msg.lower()
     if 'jmcomic' in low and ('未安装' in msg or '缺少' in msg or 'jmoption' in low):
         return "jmcomic 依赖不可用（Android 版请重新安装 APK）"
+    if (exc.__class__.__name__ == 'AuthExpiredException' or
+            '登录状态已失效' in msg or '未登录或登录' in msg):
+        return '登录会话已过期，请刷新会话或重新登录'
     if isinstance(exc, (TimeoutError,)):
         return '请求超时，请检查网络后重试'
     if any(word in low for word in (
@@ -957,7 +1415,7 @@ def _do_probe():
     ok, version, messages = svc.probe()
     _emit({'kind': 'ready', 'ok': ok, 'version': version,
            'messages': messages, 'postman': svc.auto_postman_type(),
-           'downloadDir': _download_dir, 'config': svc.config})
+           'downloadDir': _download_dir, 'config': _public_config()})
 
 
 def _do_auth_status():
@@ -976,6 +1434,7 @@ def _do_auth_login(req):
             remember=remember,
             save_password=save_password,
         )
+        _mark_feed_dirty(cloud=True)
         _emit({'kind': 'authStatus', 'auth': status})
     except Exception as e:
         _emit({'kind': 'authError', 'message': _friendly(e)})
@@ -985,6 +1444,7 @@ def _do_auth_refresh():
     svc = _require_service()
     try:
         status = svc.refresh_login()
+        _mark_feed_dirty(cloud=True)
         _emit({'kind': 'authStatus', 'auth': status})
     except Exception as e:
         _emit({'kind': 'authError', 'message': _friendly(e)})
@@ -994,6 +1454,7 @@ def _do_auth_logout():
     svc = _require_service()
     try:
         status = svc.logout()
+        _mark_feed_dirty(cloud=True)
         _emit({'kind': 'authStatus', 'auth': status})
     except Exception as e:
         _emit({'kind': 'authError', 'message': _friendly(e)})
@@ -1092,8 +1553,17 @@ def _do_cloud(action, req):
             )
         else:
             raise RuntimeError("未知云端操作：{}".format(action))
+        if action in (
+                'cloudFavoriteAdd', 'cloudFavoriteRemove',
+                'cloudFavoriteMove', 'cloudFolderDelete',
+                'cloudWatchRemove', 'cloudTrackingToggle'):
+            _mark_feed_dirty(cloud=True)
         _emit({'kind': 'cloudResult', 'action': action, 'result': result})
     except Exception as e:
+        # 不记录响应正文或账号字段，只记录 action 与异常类型，便于定位
+        # 云端 API 字段变化导致的 KeyError / TypeError。
+        _log("云端操作 {} 失败（{}）".format(
+            action, e.__class__.__name__), 'ERROR')
         _emit({
             'kind': 'cloudError',
             'action': action,
@@ -1103,16 +1573,21 @@ def _do_cloud(action, req):
 
 def _do_set_config(new_cfg):
     svc = _require_service()
+    previous_config = dict(svc.config)
     allowed = ('export_mode', 'image_suffix', 'save_cover_file',
                'metadata_comicinfo', 'metadata_calibre', 'client_impl',
                'photo_thread', 'image_thread', 'retry_times', 'normalize_zh',
                'delete_images_after_export',
                'bottom_tabs', 'quick_icons', 'reader_mode',
-               'long_scroll', 'split_long', 'detail_cover_long_press')
+               'long_scroll', 'split_long', 'reader_layout', 'reader_rtl',
+               'reader_brightness', 'reader_orientation',
+               'reader_volume_keys', 'detail_cover_long_press',
+               'oracle_api_base', 'oracle_api_model')
     for k in allowed:
         if k in new_cfg and new_cfg[k] is not None or (k == 'normalize_zh' and k in new_cfg):
             if k in ('delete_images_after_export',
-                     'detail_cover_long_press'):
+                     'detail_cover_long_press', 'reader_rtl',
+                     'reader_volume_keys'):
                 svc.config[k] = bool(new_cfg[k])
             else:
                 svc.config[k] = new_cfg[k]
@@ -1136,15 +1611,77 @@ def _do_set_config(new_cfg):
         svc.config['long_scroll'] = bool(new_cfg.get('long_scroll'))
     if 'split_long' in new_cfg:
         svc.config['split_long'] = bool(new_cfg.get('split_long'))
+    if 'reader_layout' in new_cfg:
+        layout = str(new_cfg.get('reader_layout') or 'single').lower()
+        svc.config['reader_layout'] = layout if layout in ('single', 'dual') else 'single'
+    if 'reader_rtl' in new_cfg:
+        svc.config['reader_rtl'] = bool(new_cfg.get('reader_rtl'))
+    if 'reader_volume_keys' in new_cfg:
+        svc.config['reader_volume_keys'] = bool(
+            new_cfg.get('reader_volume_keys'))
+    if 'reader_brightness' in new_cfg:
+        try:
+            brightness = float(new_cfg.get('reader_brightness'))
+        except Exception:
+            brightness = -1.0
+        svc.config['reader_brightness'] = (
+            -1.0 if brightness < 0 else max(0.05, min(1.0, brightness)))
+    if 'reader_orientation' in new_cfg:
+        orientation = str(
+            new_cfg.get('reader_orientation') or 'auto').lower()
+        if orientation not in ('auto', 'portrait', 'landscape'):
+            orientation = 'auto'
+        svc.config['reader_orientation'] = orientation
+    if 'oracle_api_base' in new_cfg:
+        svc.config['oracle_api_base'] = str(
+            new_cfg.get('oracle_api_base') or '').strip()[:500]
+    if 'oracle_api_model' in new_cfg:
+        svc.config['oracle_api_model'] = str(
+            new_cfg.get('oracle_api_model') or '').strip()[:200]
+    if 'oracle_api_key' in new_cfg:
+        key = str(new_cfg.get('oracle_api_key') or '').strip()
+        if key:
+            svc.set_oracle_api_key(key)
 
     svc.config['download_dir'] = _download_dir
     # 同上：Android 的 Pillow 没有 WebP 编码器
     if (svc.config.get('image_suffix') or '').lower() == '.webp':
         svc.config['image_suffix'] = '.jpg'
         _log("图片格式 .webp 在 Android 上不可用（Pillow 无 WebP 编码器），已改为 .jpg", 'WARN')
-    _save_config(svc.config)
-    _emit({'kind': 'config', 'config': svc.config})
+    if not _save_config(svc.config):
+        svc.config.clear()
+        svc.config.update(previous_config)
+        message = '设置保存失败，请检查存储空间或应用目录权限'
+        _emit({'kind': 'error', 'message': message})
+        _log(message, 'ERROR')
+        return
+    _emit({'kind': 'config', 'config': _public_config()})
     _log("设置已保存", 'SUCCESS')
+
+
+def _do_oracle_api_key_clear():
+    svc = _require_service()
+    svc.clear_oracle_api_key()
+    _emit({'kind': 'config', 'config': _public_config()})
+    _log("本子之神 Agent API Key 已清除", 'SUCCESS')
+
+
+def _do_oracle_model_detect(req):
+    svc = _require_service()
+    api_base = str(req.get('apiBase') or '').strip()
+    api_key = str(req.get('apiKey') or '').strip()
+    try:
+        result = svc.detect_oracle_models(api_base, api_key)
+        _emit({
+            'kind': 'oracleModels',
+            'models': result.get('models') or [],
+            'recommended': result.get('recommended') or '',
+            'count': int(result.get('count') or 0),
+        })
+        _log("本子之神 Agent 已识别 {} 个模型".format(
+            result.get('count') or 0), 'SUCCESS')
+    except Exception as e:
+        _emit({'kind': 'oracleModelDetectError', 'message': _friendly(e)})
 
 
 _search_lock = threading.Lock()
@@ -2563,6 +3100,8 @@ def _fetch_cover(aid, timeout=6):
             name = aid + ext
             path = os.path.join(cache, name)
             tmp = path + '.tmp'
+            if _relocation_active:
+                return ''
             with open(tmp, 'wb') as f:
                 f.write(data)
             os.replace(tmp, path)
@@ -2675,6 +3214,8 @@ def _cover_done(aid, fut):
 
 def _emit_covers(items):
     """后台补齐封面；同一 ID 正在下载时不重复排队。"""
+    if _relocation_active:
+        return
     ids = []
     seen = set()
     for it in items:
@@ -2741,6 +3282,65 @@ def _format_label(entry):
     }.get(mode, mode.upper())
 
 
+def _format_key(entry):
+    if entry.get('online_cache') and not entry.get('export_files'):
+        return 'online'
+    mode = (entry.get('export_mode') or 'folder').lower()
+    if mode in ('folder', 'pdf', 'zip', 'long', 'pdf+zip'):
+        return mode
+    return 'other'
+
+
+def _clean_library_list(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, (list, tuple, set)):
+        values = list(value)
+    else:
+        values = []
+    out = []
+    for raw in values:
+        text = str(raw or '').strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _library_progress_payload(progress, scope=''):
+    if not isinstance(progress, dict):
+        return None
+    try:
+        total = max(0, int(progress.get('total') or 0))
+        index = max(0, int(progress.get('index') or 0))
+        chapter = max(0, int(progress.get('chapter') or 0))
+        chapter_total = max(0, int(progress.get('chapter_total') or 0))
+        updated_at = float(progress.get('updated_at') or 0)
+    except Exception:
+        total, index, chapter, chapter_total, updated_at = 0, 0, 0, 0, 0.0
+    ratio = 0.0
+    if _recommend is not None:
+        try:
+            ratio = float(_recommend.progress_ratio(progress))
+        except Exception:
+            ratio = 0.0
+    elif total > 0:
+        ratio = max(0.0, min(1.0, index / float(total)))
+    ratio = max(0.0, min(1.0, ratio))
+    completed = bool(progress.get('completed') or ratio >= 0.999)
+    return {
+        'scope': scope or '',
+        'index': index,
+        'total': total,
+        'chapter': chapter,
+        'chapterTotal': chapter_total,
+        'ratio': ratio,
+        'completed': completed,
+        'updatedAt': updated_at,
+    }
+
+
 def _first_image_cover(entry):
     """条目没有封面记录时（旧下载 / 导入的旧文件），用第一章图兜底。"""
     for d in entry.get('image_dirs') or []:
@@ -2790,11 +3390,17 @@ def _library_item(entry):
         'id': str(entry.get('id') or ''),
         'idText': id_text,
         'title': entry.get('title') or '',
-        'authors': entry.get('authors') or [],
+        'authors': _clean_library_list(entry.get('authors')),
+        'tags': _clean_library_list(entry.get('tags')),
         'pageCount': int(entry.get('page_count') or 0),
         'format': _format_label(entry),
+        'formatKey': _format_key(entry),
+        'onlineCache': bool(entry.get('online_cache')),
+        'size': max(0, int(entry.get('size') or 0)),
         'sizeText': entry.get('size_text') or '',
         'dateText': entry.get('date_text') or '',
+        'addedAt': float(entry.get('added_at') or 0),
+        'updatedAt': float(entry.get('updated_at') or 0),
         'coverUrl': _url_of(cover),
         'hasImages': has_images,
         'primaryName': os.path.basename(primary) if primary else '',
@@ -2810,14 +3416,65 @@ def _do_library(import_legacy=True, migration_stats=None):
             lib.import_legacy()
         except Exception as e:
             _log("导入旧下载失败：{}".format(e), 'WARN')
-    items = [_library_item(e) for e in lib.entries(prune=True)]
+    entries = [
+        entry for entry in lib.entries(prune=True)
+        if any(_rel_to_download(path) is not None
+               for path in (entry.get('paths') or []))
+    ]
+    favorite_map = {}
+    history_map = {}
+    progress_map = {}
     try:
         ud = getattr(_service, 'userdata', None)
         if ud is not None:
-            for it in items:
-                it['favorite'] = bool(ud.is_favorite(it.get('id')))
+            favorite_map = {
+                str(item.get('id') or ''): item
+                for item in (ud.favorites() or [])
+                if str(item.get('id') or '')
+            }
+            history_map = {
+                str(item.get('id') or ''): item
+                for item in (ud.history() or [])
+                if str(item.get('id') or '')
+            }
+            progress_map = ud.progress_map() or {}
     except Exception:
         pass
+    items = []
+    for entry in entries:
+        item = _library_item(entry)
+        aid = str(item.get('id') or '')
+        favorite = favorite_map.get(aid) or {}
+        history = history_map.get(aid) or {}
+        tags = _clean_library_list(item.get('tags'))
+        for source in (favorite, history):
+            for tag in _clean_library_list(source.get('tags')):
+                if tag not in tags:
+                    tags.append(tag)
+        item['tags'] = tags
+        if not item.get('authors'):
+            authors = _clean_library_list(favorite.get('authors'))
+            if not authors:
+                authors = _clean_library_list(history.get('authors'))
+            item['authors'] = authors
+        if not item.get('title') or item.get('title') == '(未知标题)':
+            item['title'] = (
+                str(favorite.get('title') or history.get('title') or '').strip()
+                or item.get('title') or ('JM' + aid)
+            )
+        item['favorite'] = bool(favorite)
+        scope, progress = _pick_progress_from_map(
+            aid, progress_map, 'local')
+        payload = _library_progress_payload(progress, scope)
+        item['progress'] = payload
+        if not payload:
+            item['readStatus'] = 'unread'
+        elif payload.get('completed'):
+            item['readStatus'] = 'completed'
+        else:
+            item['readStatus'] = 'reading'
+        items.append(item)
+    items.sort(key=lambda it: it.get('addedAt') or 0, reverse=True)
     _emit({'kind': 'library', 'items': items})
     _log("书架：共 {} 个本子".format(len(items)))
     # 本地没有封面的条目（旧下载 / 只保留 PDF 的条目）在线补一次；
@@ -2957,6 +3614,417 @@ def _do_clear_cache(req=None):
     freed = max(0, before - after)
     _emit({'kind': 'cacheCleared', 'bytes': freed})
     _log("已清除阅读缓存：{:.1f} MB".format(freed / 1048576.0), 'SUCCESS')
+
+
+_STORAGE_CACHE_CATEGORIES = (
+    (_COVER_DIR_NAME, 'cover', '封面缓存'),
+    (_ONLINE_CACHE_DIR_NAME, 'onlineCache', '在线阅读缓存'),
+    (_ZIP_CACHE_DIR_NAME, 'zipCache', 'ZIP 解包缓存'),
+    (_PDF_CACHE_DIR_NAME, 'pdfCache', 'PDF 渲染缓存'),
+    (_SPLIT_CACHE_DIR_NAME, 'splitCache', '长图切片缓存'),
+)
+_STORAGE_VISIBLE_CATEGORIES = (
+    ('images', '漫画图片'),
+    ('pdf', 'PDF 文件'),
+    ('zip', 'ZIP 文件'),
+    ('other', '其他文件'),
+)
+_STORAGE_CANDIDATE_LIMIT = 240
+
+
+def _storage_path_stats(path):
+    """返回路径内普通文件的数量和字节数；跳过符号链接。"""
+    total = 0
+    count = 0
+    try:
+        if os.path.islink(path):
+            return 0, 0
+        if os.path.isfile(path):
+            return max(0, os.path.getsize(path)), 1
+        if not os.path.isdir(path):
+            return 0, 0
+        for dp, dns, fns in os.walk(path, followlinks=False):
+            dns[:] = [d for d in dns if not os.path.islink(os.path.join(dp, d))]
+            for name in fns:
+                full = os.path.join(dp, name)
+                if os.path.islink(full):
+                    continue
+                try:
+                    total += os.path.getsize(full)
+                    count += 1
+                except OSError:
+                    pass
+    except OSError:
+        return total, count
+    return total, count
+
+
+def _storage_hash_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _storage_candidate_id(kind, relative):
+    value = '{}:{}'.format(kind, relative).encode('utf-8', 'replace')
+    return '{}:{}'.format(kind, hashlib.sha1(value).hexdigest()[:20])
+
+
+def _storage_relative(root, path):
+    try:
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except Exception:
+        return ''
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return ''
+    return rel.replace(os.sep, '/')
+
+
+def _storage_target_safe(root, path):
+    """确认目标仍是下载根内、非根本身、非符号链接的普通路径。"""
+    try:
+        root_real = os.path.realpath(root)
+        target_real = os.path.realpath(path)
+    except Exception:
+        return False
+    if target_real == root_real or not target_real.startswith(root_real + os.sep):
+        return False
+    if os.path.islink(path):
+        return False
+    return os.path.isfile(path) or os.path.isdir(path)
+
+
+def _storage_scan():
+    """扫描下载区、缓存和可安全清理的精确重复文件。
+
+    返回 ``(公开报告, 候选内部映射)``。删除时不会信任 JS 传来的路径，
+    只接受本函数生成的候选 ID，并在真正删除前重新扫描和校验。
+    """
+    root = os.path.abspath(_download_dir or '')
+    totals = collections.OrderedDict(
+        (key, {'key': key, 'label': label, 'bytes': 0, 'files': 0})
+        for key, label in _STORAGE_VISIBLE_CATEGORIES
+    )
+    cache_totals = collections.OrderedDict(
+        (key, {'key': key, 'label': label, 'bytes': 0, 'files': 0})
+        for _name, key, label in _STORAGE_CACHE_CATEGORIES
+    )
+    public_candidates = []
+    private_candidates = {}
+    visible_files = []
+    protected = _library_referenced_paths()
+
+    cache_names = {item[0] for item in _STORAGE_CACHE_CATEGORIES}
+    if root and os.path.isdir(root):
+        for dp, dns, fns in os.walk(root, followlinks=False):
+            if os.path.abspath(dp) == root:
+                dns[:] = sorted(
+                    d for d in dns
+                    if d not in cache_names and not d.startswith('.')
+                    and not os.path.islink(os.path.join(dp, d))
+                )
+            else:
+                dns[:] = sorted(
+                    d for d in dns
+                    if not d.startswith('.')
+                    and not os.path.islink(os.path.join(dp, d))
+                )
+            for name in sorted(fns):
+                full = os.path.join(dp, name)
+                if os.path.islink(full) or not os.path.isfile(full):
+                    continue
+                try:
+                    size = max(0, os.path.getsize(full))
+                except OSError:
+                    continue
+                ext = os.path.splitext(name)[1].lower()
+                if ext in _IMAGE_EXTS:
+                    bucket = 'images'
+                elif ext == '.pdf':
+                    bucket = 'pdf'
+                elif ext == '.zip':
+                    bucket = 'zip'
+                else:
+                    bucket = 'other'
+                totals[bucket]['bytes'] += size
+                totals[bucket]['files'] += 1
+                if size > 0:
+                    visible_files.append((full, size))
+
+        for directory, key, label in _STORAGE_CACHE_CATEGORIES:
+            base = os.path.join(root, directory)
+            size, count = _storage_path_stats(base)
+            cache_totals[key]['bytes'] = size
+            cache_totals[key]['files'] = count
+            if not os.path.isdir(base):
+                continue
+            try:
+                children = sorted(os.listdir(base))
+            except OSError:
+                continue
+            for child in children:
+                target = os.path.join(base, child)
+                if not _storage_target_safe(root, target):
+                    continue
+                if _cache_path_protected(target, protected):
+                    continue
+                child_bytes, child_files = _storage_path_stats(target)
+                if child_files <= 0 or not _storage_relative(root, target):
+                    continue
+                relative = _storage_relative(root, target)
+                cid = _storage_candidate_id('cache', relative)
+                title = '{} · {}'.format(label, child)
+                detail = '{} · 不在当前书架引用中'.format(relative)
+                public_candidates.append({
+                    'id': cid,
+                    'kind': 'cache',
+                    'title': title,
+                    'detail': detail,
+                    'bytes': child_bytes,
+                    'files': child_files,
+                })
+                private_candidates[cid] = {
+                    'kind': 'cache',
+                    'path': target,
+                    'relative': relative,
+                    'bytes': child_bytes,
+                }
+
+        # 只对大小相同的可见文件计算 SHA-256，避免分析整套漫画时无谓读取所有页。
+        by_size = collections.defaultdict(list)
+        for path, size in visible_files:
+            by_size[size].append(path)
+        duplicate_groups = []
+        for size, paths in by_size.items():
+            if len(paths) < 2:
+                continue
+            by_hash = collections.defaultdict(list)
+            for path in paths:
+                try:
+                    digest = _storage_hash_file(path)
+                except Exception:
+                    continue
+                by_hash[digest].append(path)
+            for digest, same in by_hash.items():
+                if len(same) >= 2:
+                    duplicate_groups.append((size, digest, sorted(same)))
+
+        for size, digest, files in duplicate_groups:
+            protected_files = [
+                path for path in files
+                if _cache_path_protected(path, protected)
+            ]
+            if protected_files:
+                keeper = protected_files[0]
+                deletable = [
+                    path for path in files
+                    if path != keeper and
+                    not _cache_path_protected(path, protected)
+                ]
+            else:
+                keeper = files[0]
+                deletable = files[1:]
+            if not deletable:
+                continue
+            keeper_rel = _storage_relative(root, keeper)
+            for target in deletable:
+                if not _storage_target_safe(root, target):
+                    continue
+                target_rel = _storage_relative(root, target)
+                if not target_rel or target_rel == keeper_rel:
+                    continue
+                cid = _storage_candidate_id(
+                    'duplicate', '{}|{}'.format(target_rel, keeper_rel))
+                public_candidates.append({
+                    'id': cid,
+                    'kind': 'duplicate',
+                    'title': '重复文件 · {}'.format(os.path.basename(target)),
+                    'detail': '与 {} 内容完全相同；将保留该文件'.format(keeper_rel),
+                    'bytes': size,
+                    'files': 1,
+                })
+                private_candidates[cid] = {
+                    'kind': 'duplicate',
+                    'path': target,
+                    'relative': target_rel,
+                    'bytes': size,
+                    'keeper': keeper,
+                    'keeperRelative': keeper_rel,
+                    'hash': digest,
+                }
+
+    public_candidates.sort(
+        key=lambda item: (
+            0 if item.get('kind') == 'duplicate' else 1,
+            -int(item.get('bytes') or 0),
+        )
+    )
+    truncated = len(public_candidates) > _STORAGE_CANDIDATE_LIMIT
+    public_candidates = public_candidates[:_STORAGE_CANDIDATE_LIMIT]
+    allowed_ids = {item['id'] for item in public_candidates}
+    private_candidates = {
+        key: value for key, value in private_candidates.items()
+        if key in allowed_ids
+    }
+
+    visible_total = sum(item['bytes'] for item in totals.values())
+    cache_total = sum(item['bytes'] for item in cache_totals.values())
+    category_items = list(totals.values()) + list(cache_totals.values())
+    device_total = 0
+    device_free = 0
+    if root and os.path.isdir(root):
+        try:
+            usage = shutil.disk_usage(root)
+            device_total = int(usage.total)
+            device_free = int(usage.free)
+        except Exception:
+            pass
+    report = {
+        'kind': 'storageReport',
+        'downloadBytes': visible_total,
+        'cacheBytes': cache_total,
+        'totalBytes': visible_total + cache_total,
+        'deviceTotalBytes': device_total,
+        'deviceFreeBytes': device_free,
+        'categories': category_items,
+        'candidates': public_candidates,
+        'candidateCount': len(public_candidates),
+        'candidateBytes': sum(item['bytes'] for item in public_candidates),
+        'truncated': truncated,
+    }
+    return report, private_candidates
+
+
+def _do_storage_report(req=None):
+    try:
+        with _storage_lock:
+            report, _private = _storage_scan()
+        _emit(report)
+    except Exception as e:
+        _emit({
+            'kind': 'storageError',
+            'message': '存储分析失败：{}'.format(_friendly(e)),
+        })
+
+
+def _do_storage_cleanup(req):
+    raw_ids = req.get('ids') if isinstance(req, dict) else []
+    if not isinstance(raw_ids, list):
+        raw_ids = []
+    ids = []
+    for value in raw_ids[:300]:
+        value = str(value or '').strip()
+        if value and value not in ids:
+            ids.append(value)
+    if not ids:
+        _emit({
+            'kind': 'storageCleaned',
+            'freed': 0,
+            'deleted': [],
+            'failures': [],
+            'message': '没有选中可清理的项目',
+        })
+        return
+    with _lock:
+        download_running = bool(_state.get('running'))
+    if download_running:
+        _emit({
+            'kind': 'storageError',
+            'message': '下载任务仍在进行，请完成或取消下载后再清理',
+        })
+        return
+
+    root = os.path.abspath(_download_dir or '')
+    freed = 0
+    deleted = []
+    failures = []
+    try:
+        with _storage_lock:
+            _report, candidates = _storage_scan()
+            if not root or not os.path.isdir(root):
+                raise RuntimeError('下载目录不可访问')
+            protected = _library_referenced_paths()
+            for cid in ids:
+                item = candidates.get(cid)
+                if not item:
+                    failures.append('项目已变化，请重新分析存储')
+                    continue
+                target = item.get('path') or ''
+                relative = item.get('relative') or (
+                    _storage_relative(root, target) or '未命名文件')
+                if not _storage_target_safe(root, target):
+                    failures.append('{}（路径已变化）'.format(relative))
+                    continue
+                if _cache_path_protected(target, protected):
+                    failures.append('{}（仍被书架引用）'.format(relative))
+                    continue
+                if item.get('kind') == 'duplicate':
+                    keeper = item.get('keeper') or ''
+                    expected_hash = item.get('hash') or ''
+                    try:
+                        if not _storage_target_safe(root, keeper):
+                            raise RuntimeError('保留副本已不存在')
+                        if _storage_hash_file(target) != expected_hash:
+                            raise RuntimeError('待删文件内容已变化')
+                        if _storage_hash_file(keeper) != expected_hash:
+                            raise RuntimeError('保留副本内容已变化')
+                    except Exception as e:
+                        failures.append('{}（{}）'.format(
+                            relative, _friendly(e)))
+                        continue
+                before_bytes, _before_files = _storage_path_stats(target)
+                try:
+                    if os.path.isdir(target):
+                        shutil.rmtree(target)
+                    else:
+                        os.remove(target)
+                    if os.path.exists(target):
+                        raise RuntimeError('文件仍被占用')
+                except Exception as e:
+                    failures.append('{}（{}）'.format(relative, _friendly(e)))
+                    continue
+                freed += before_bytes
+                deleted.append(relative)
+    except Exception as e:
+        _emit({
+            'kind': 'storageError',
+            'message': '清理失败：{}'.format(_friendly(e)),
+        })
+        return
+
+    if deleted:
+        message = '已清理 {} 项，释放 {}'.format(
+            len(deleted), _library_format_size(freed))
+    else:
+        message = '没有文件被删除'
+    if failures:
+        message += '；{} 项未处理'.format(len(failures))
+    _emit({
+        'kind': 'storageCleaned',
+        'freed': freed,
+        'deleted': deleted,
+        'failures': failures[:20],
+        'message': message,
+    })
+    _log(message, 'SUCCESS' if deleted else 'INFO')
+
+
+def _library_format_size(num):
+    try:
+        value = float(num)
+    except Exception:
+        return '0 B'
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if value < 1024 or unit == 'TB':
+            if unit == 'B':
+                return '{} B'.format(int(value))
+            return '{:.1f} {}'.format(value, unit)
+        value /= 1024.0
 
 
 def _clean_reader_caches(max_age_days=7):
@@ -4329,6 +5397,9 @@ _feed_work_lock = threading.Lock()
 _feed_meta_lock = threading.Lock()
 _feed_change_version = 0
 _feed_latest_seq = -1
+_FEED_CLOUD_TTL = 15 * 60
+_FEED_CLOUD_RETRY = 60
+_FEED_POOL_LIMIT = 1200
 _feed_state = {
     'streams': {
         'interest': collections.deque(),
@@ -4340,17 +5411,28 @@ _feed_state = {
     'seen_hashes': [],
     'shown_ids': set(),
     'hash_cache': {},
+    'pool': {},
     'built_version': -1,
     'round': 0,
     'exhausted': False,
+    'empty_rounds': 0,
+    'recycles': 0,
+    'recycled': False,
+    'cloud_dirty': True,
+    'cloud_cache': {},
 }
 
 
-def _mark_feed_dirty():
+def _mark_feed_dirty(cloud=False):
     """本地兴趣信号变化后，下一次拉取时重建候选池。"""
     global _feed_change_version
     with _feed_meta_lock:
         _feed_change_version += 1
+    if cloud:
+        try:
+            _feed_state['cloud_dirty'] = True
+        except Exception:
+            pass
 
 
 def _feed_title_key(title):
@@ -4394,7 +5476,99 @@ def _feed_cover_hash(aid, cache=None):
     return digest
 
 
-def _feed_profile_context(svc, state):
+def _feed_cloud_data(svc, state, force=False):
+    """读取账号的云收藏、观看历史和追更，短时缓存避免翻页时重复请求。"""
+    empty = {
+        'favorites': [], 'history': [], 'tracking': [], 'loggedIn': False,
+    }
+    try:
+        status = svc.auth_status()
+    except Exception:
+        status = {}
+    if not isinstance(status, dict) or not status.get('loggedIn'):
+        state['cloud_cache'] = {}
+        state['cloud_dirty'] = False
+        return empty
+
+    cache_key = '{}:{}'.format(
+        str(status.get('userId') or '').strip(),
+        str(status.get('username') or '').strip().lower(),
+    )
+    now = time.time()
+    cached = state.get('cloud_cache')
+    def cache_ttl(entry):
+        return _FEED_CLOUD_TTL if entry.get('complete') \
+            else _FEED_CLOUD_RETRY
+    if (not force and not state.get('cloud_dirty') and
+            isinstance(cached, dict) and cached.get('key') == cache_key and
+            now - float(cached.get('loaded_at') or 0) < cache_ttl(cached)):
+        data = cached.get('data')
+        if isinstance(data, dict):
+            return data
+
+    def load(source, fn, *args, **kwargs):
+        try:
+            result = fn(*args, **kwargs)
+            if isinstance(result, dict):
+                return [
+                    dict(item) for item in (result.get('items') or [])
+                    if isinstance(item, dict)
+                ], True
+        except Exception as e:
+            _log("发现页读取{}失败（{}）".format(
+                source, e.__class__.__name__), 'WARN')
+        return [], False
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        fav_future = ex.submit(
+            lambda: (
+                load('云收藏', svc.cloud_favorites, page=1,
+                     folder_id='0', order_by='mr'),
+                load('云收藏', svc.cloud_favorites, page=2,
+                     folder_id='0', order_by='mr'))
+        )
+        watch_future = ex.submit(
+            lambda: load('云观看历史', svc.cloud_watch_history, page=1)
+        )
+        tracking_future = ex.submit(
+            lambda: load('云端追更', svc.cloud_tracking, page=1)
+        )
+        fav_one, fav_two = fav_future.result()
+        history, history_ok = watch_future.result()
+        tracking, tracking_ok = tracking_future.result()
+    favorites = list(fav_one[0]) + list(fav_two[0])
+    complete = bool(
+        fav_one[1] and fav_two[1] and history_ok and tracking_ok)
+
+    # 同一本子可能位于多个收藏夹/分页，保留第一份。
+    def unique(items):
+        seen = set()
+        out = []
+        for item in items:
+            aid = str(item.get('id') or '').strip()
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            out.append(item)
+        return out
+
+    data = {
+        'favorites': unique(favorites),
+        'history': unique(history),
+        'tracking': unique(tracking),
+        'loggedIn': True,
+    }
+    state['cloud_cache'] = {
+        'key': cache_key,
+        'loaded_at': now,
+        'data': data,
+        'complete': complete,
+    }
+    state['cloud_dirty'] = False
+    return data
+
+
+def _feed_profile_context(svc, state, force_cloud=False):
     ud = getattr(svc, 'userdata', None)
     favorites = []
     liked = []
@@ -4413,8 +5587,14 @@ def _feed_profile_context(svc, state):
         except Exception as e:
             _log("发现页读取本地兴趣失败：{}".format(e), 'WARN')
 
+    cloud = _feed_cloud_data(svc, state, force=force_cloud)
+    cloud_favorites = cloud.get('favorites') or []
+    cloud_history = cloud.get('history') or []
+    cloud_tracking = cloud.get('tracking') or []
+
     metadata = {}
-    for source in (history, favorites, liked):
+    for source in (history, favorites, liked, cloud_favorites,
+                   cloud_history, cloud_tracking):
         for entry in source or []:
             aid = str(entry.get('id') or '').strip()
             if aid and aid not in metadata:
@@ -4448,6 +5628,9 @@ def _feed_profile_context(svc, state):
                 progress_entries=progress_entries,
                 searches=searches,
                 max_terms=8,
+                cloud_favorites=cloud_favorites,
+                cloud_history=cloud_history,
+                cloud_tracking=cloud_tracking,
             )
         except Exception as e:
             _log("发现页兴趣画像生成失败：{}".format(e), 'WARN')
@@ -4471,6 +5654,11 @@ def _feed_profile_context(svc, state):
     critical_ids.update(
         str(entry.get('id')) for entry in history
         if str(entry.get('id') or '').strip())
+    for source in (favorites, liked, cloud_favorites,
+                   cloud_history, cloud_tracking):
+        critical_ids.update(
+            str(entry.get('id')) for entry in source
+            if str(entry.get('id') or '').strip())
     critical_titles = set(
         _feed_title_key(entry.get('title')) for entry in history
         if _feed_title_key(entry.get('title')))
@@ -4485,6 +5673,7 @@ def _feed_profile_context(svc, state):
         'critical_titles': critical_titles,
         'critical_hashes': critical_hashes,
         'progress_map': progress_map,
+        'cloud': cloud,
     }
 
 
@@ -4496,6 +5685,16 @@ def _feed_execute_job(svc, job):
             items, _total, _pages = svc.search_entries(
                 job.get('term') or '', job.get('type') or 'site',
                 job.get('page') or 1)
+        elif kind == 'latest':
+            items, _total, _pages = svc.latest_entries(
+                job.get('page') or 1)
+        elif kind == 'serialization':
+            items, _total, _pages = svc.serialization_entries(
+                job.get('date') or '0',
+                job.get('serType') or 'all',
+                job.get('page') or 1)
+        elif kind == 'random':
+            items, _total, _pages = svc.random_recommend_entries()
         else:
             items, _total, _pages = svc.ranking(
                 job.get('rank') or 'week',
@@ -4514,9 +5713,9 @@ def _feed_execute_job(svc, job):
 
 
 def _feed_build_jobs(profile, round_no):
-    import random
-    rnd = random.Random(int(time.time() * 1000) ^ (round_no * 0x9E3779B1))
+    round_no = max(1, int(round_no or 1))
     jobs = []
+    # 每个兴趣词都向前翻页；不能永远在 1~3 页里打转，否则几十张后必然耗尽。
     for index, term in enumerate((profile or [])[:5]):
         stype = term.get('type') or 'site'
         if stype not in ('tag', 'author', 'site'):
@@ -4526,31 +5725,63 @@ def _feed_build_jobs(profile, round_no):
             'op': 'search',
             'type': stype,
             'term': term.get('term') or '',
-            'page': 1 + ((round_no + index) % 3),
+            'page': 1 + round_no + index,
             'reason': term.get('reason') or '因为你最近的观看偏好',
         })
 
     categories = [scan[0] for scan in _HOME_CATEGORIES]
+    category_offset = (round_no - 1) % max(1, len(categories))
+    day_category = categories[category_offset]
+    week_category = categories[(category_offset + 2) % len(categories)]
+    page_no = 1 + (round_no - 1) // max(1, len(categories))
     rank_specs = [
-        ('day', rnd.choice(categories), rnd.randint(1, 4), '今日热门'),
-        ('week', rnd.choice(categories), rnd.randint(1, 4), '本周热门'),
+        ('day', day_category, page_no, '今日热门'),
+        ('week', week_category, page_no, '本周热门'),
     ]
     if profile and round_no % 2 == 0:
         rank_specs.append((
-            'month', rnd.choice(categories), rnd.randint(1, 4), '本月热门'))
+            'month', categories[(category_offset + 1) % len(categories)],
+            page_no, '本月热门'))
     for rank, category, page, reason in rank_specs:
         jobs.append({
             'stream': 'ranking', 'op': 'ranking', 'rank': rank,
             'category': category, 'page': page, 'reason': reason,
         })
 
-    jobs.append({
-        'stream': 'explore', 'op': 'ranking',
-        'rank': rnd.choice(('day', 'week', 'month')),
-        'category': rnd.choice(categories),
-        'page': rnd.randint(2, 6),
-        'reason': '换换口味',
-    })
+    # 探索池轮换随机推荐、最新更新、连载和排行；随机推荐每次都会从服务端
+    # 重新抽取，是候选池耗尽后仍能持续供给的关键兜底。
+    explore_slot = (round_no - 1) % 4
+    if explore_slot == 0:
+        jobs.append({
+            'stream': 'explore', 'op': 'random',
+            'reason': '随机发现',
+        })
+    elif explore_slot == 1:
+        jobs.append({
+            'stream': 'explore', 'op': 'latest',
+            'page': max(1, round_no // 4 + 1),
+            'reason': '看看最近更新',
+        })
+    elif explore_slot == 2:
+        jobs.append({
+            'stream': 'explore', 'op': 'serialization',
+            'date': str(round_no % 8),
+            'serType': ('all', 'manga', 'hanman')[
+                (round_no // 2) % 3
+            ],
+            'page': max(1, round_no // 12 + 1),
+            'reason': '连载更新发现',
+        })
+    else:
+        jobs.append({
+            'stream': 'explore', 'op': 'ranking',
+            'rank': ('day', 'week', 'month')[(round_no // 4) % 3],
+            'category': categories[
+                (category_offset + round_no) % len(categories)
+            ],
+            'page': max(2, page_no),
+            'reason': '换换口味',
+        })
     return jobs
 
 
@@ -4607,6 +5838,9 @@ def _feed_accept_entries(state, raw_items, stream_name, reason,
             state['seen_titles'].add(title_key)
         if digest is not None:
             state['seen_hashes'].append(digest)
+        pool = state.setdefault('pool', {})
+        if len(pool) < _FEED_POOL_LIMIT or aid in pool:
+            pool[aid] = dict(item)
         accepted += 1
     return accepted
 
@@ -4639,9 +5873,9 @@ def _feed_interleave_results(results):
     return out
 
 
-def _feed_build_more(svc, state):
+def _feed_build_more(svc, state, force_cloud=False):
     state['round'] += 1
-    context = _feed_profile_context(svc, state)
+    context = _feed_profile_context(svc, state, force_cloud=force_cloud)
     jobs = _feed_build_jobs(context.get('profile') or [], state['round'])
     if not jobs:
         return 0
@@ -4673,6 +5907,39 @@ def _feed_build_more(svc, state):
                 state, entries, stream, '',
                 context['critical_ids'], context['critical_titles'],
                 context['critical_hashes'], downloaded, allow_downloaded=True)
+    return added
+
+
+def _feed_recycle(state):
+    """允许候选重新进入队列；不变量是历史与“不感兴趣”仍由画像严格排除。"""
+    state['seen_ids'].clear()
+    state['seen_titles'].clear()
+    state['seen_hashes'] = []
+    state['shown_ids'].clear()
+    state['empty_rounds'] = 0
+    state['exhausted'] = False
+    state['recycles'] = int(state.get('recycles') or 0) + 1
+    state['recycled'] = True
+
+
+def _feed_replay_reservoir(state, limit=40):
+    """远端暂时没有新结果时，从已确认的候选池重新洗牌补给。"""
+    import random
+    pool = list((state.get('pool') or {}).values())
+    if not pool:
+        return 0
+    random.SystemRandom().shuffle(pool)
+    added = 0
+    for raw in pool[:max(1, int(limit or 1))]:
+        item = dict(raw)
+        stream = item.get('_feed_stream')
+        if stream not in state['streams']:
+            stream = 'explore'
+        state['streams'][stream].append(item)
+        added += 1
+    if added:
+        state['recycled'] = True
+        state['exhausted'] = False
     return added
 
 
@@ -4742,6 +6009,7 @@ def _do_feed(req):
             version = max(version, _feed_change_version)
         state = _feed_state
         try:
+            state['recycled'] = False
             if reset:
                 if state.get('exhausted'):
                     # 一轮真正耗尽后，用户主动点「换一批」才允许重新循环。
@@ -4749,6 +6017,8 @@ def _do_feed(req):
                     state['seen_titles'].clear()
                     state['seen_hashes'] = []
                     state['shown_ids'].clear()
+                if state.get('built_version') != version:
+                    state['pool'] = {}
                 for queue in state['streams'].values():
                     queue.clear()
                 state['exhausted'] = False
@@ -4756,24 +6026,43 @@ def _do_feed(req):
             elif state.get('built_version') != version:
                 for queue in state['streams'].values():
                     queue.clear()
+                # 偏好/观看记录变化后，旧 reservoir 可能包含刚被屏蔽的内容。
+                # 丢弃它并从新画像重新建立，避免循环补给绕过最新反馈。
+                state['pool'] = {}
                 state['exhausted'] = False
                 state['built_version'] = version
+                state['empty_rounds'] = 0
 
             svc = _require_service()
             total_queued = sum(len(q) for q in state['streams'].values())
             attempts = 0
-            while total_queued < 24 and not state['exhausted'] and attempts < 2:
-                added = _feed_build_more(svc, state)
+            # 单轮没有新条目不代表全局耗尽：继续换页、换来源。连续两轮都
+            # 为空才安全循环，避免推荐流在二十多张后过早出现“看完”。
+            while total_queued < 40 and attempts < 4:
+                added = _feed_build_more(
+                    svc, state, force_cloud=bool(reset and attempts == 0))
                 attempts += 1
-                if added <= 0:
-                    state['exhausted'] = True
+                if added > 0:
+                    state['empty_rounds'] = 0
+                else:
+                    state['empty_rounds'] = int(
+                        state.get('empty_rounds') or 0) + 1
+                    if state['empty_rounds'] >= 2:
+                        _feed_recycle(state)
+                        # 条件允许递归进行较浅的候选重建。下一轮从新页/随机源
+                        # 再取；如果仍为空，结束后直接用本地 reservoir 补给。
                 total_queued = sum(len(q) for q in state['streams'].values())
+
+            if total_queued == 0:
+                _feed_replay_reservoir(state)
+                total_queued = sum(
+                    len(q) for q in state['streams'].values())
 
             batch = _feed_take_batch(state, 10)
             remaining = sum(len(q) for q in state['streams'].values())
-            done = bool(
-                (not batch and state['exhausted']) or
-                (batch and remaining == 0 and state['exhausted']))
+            # 推荐流是连续信息流，只有所有远端来源都不可用且本地 reservoir
+            # 为空时才结束；正常轮转会在同一个响应里自动循环补给。
+            done = bool(not batch and not state.get('pool'))
             try:
                 ud = getattr(svc, 'userdata', None)
                 progress_map = ud.progress_map() if ud is not None else {}
@@ -4782,6 +6071,7 @@ def _do_feed(req):
             items = [_feed_payload_item(item, progress_map) for item in batch]
             _emit({
                 'kind': 'feed', 'items': items, 'seq': seq, 'done': done,
+                'recycled': bool(state.get('recycled')),
             })
             missing = [it for it in items if not it.get('coverUrl')]
             if missing:
