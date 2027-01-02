@@ -77,6 +77,13 @@ class JmLibrary(object):
         """切换下载根目录；迁移文件后同步改写书架中记录的绝对路径。"""
         new_root = os.path.abspath(download_root or '.')
         old_root = os.path.abspath(rewrite_from) if rewrite_from else ''
+        old_roots = [old_root]
+        try:
+            resolved_old_root = os.path.realpath(old_root)
+            if os.path.normcase(resolved_old_root) != os.path.normcase(old_root):
+                old_roots.append(resolved_old_root)
+        except Exception:
+            pass
         with self._lock:
             self.download_root = new_root
             if not old_root or old_root == new_root:
@@ -90,12 +97,28 @@ class JmLibrary(object):
                     return {key: rewrite(item) for key, item in value.items()}
                 if not isinstance(value, str):
                     return value
+                candidates = [value]
                 try:
-                    relative = os.path.relpath(value, old_root)
+                    resolved_value = os.path.realpath(
+                        os.path.abspath(value))
+                    if resolved_value != value:
+                        candidates.append(resolved_value)
                 except Exception:
-                    return value
-                if relative == os.pardir or relative.startswith(
-                        os.pardir + os.sep):
+                    pass
+                relative = None
+                for candidate in candidates:
+                    for base in old_roots:
+                        try:
+                            current = os.path.relpath(candidate, base)
+                        except Exception:
+                            continue
+                        if current != os.pardir and not current.startswith(
+                                os.pardir + os.sep):
+                            relative = current
+                            break
+                    if relative is not None:
+                        break
+                if relative is None:
                     return value
                 return os.path.join(new_root, relative)
 

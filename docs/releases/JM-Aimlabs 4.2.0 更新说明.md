@@ -108,7 +108,7 @@ Android · 2027-01-02 · 4.2.0（Android versionCode 28）
 
 ## 八、验证与发布
 
-- 完整 Python 回归：141 项全部通过。
+- 完整 Python 回归：142 项全部通过。
 - Edge UI 冒烟：12 个脚本全部通过，覆盖 320px 窄屏布局。
 - 完成 arm64 Release 构建、签名校验和 APK 元数据检查。
 - 真机验证了无限推荐、书架筛选、存储分析、阅读器方向、亮度和音量键翻页。
@@ -123,6 +123,6 @@ Android · 2027-01-02 · 4.2.0（Android versionCode 28）
 - 版本：`4.2.0 (versionCode 28)`
 - 架构：arm64
 - 大小：30,049,511 字节
-- SHA-256：`51a8ad80122ce260b10278c64d8fb9c02c83182999ea50865ac4bc6be31727bd`
+- SHA-256：`97fb46771c55b6b0ac3a68e56798f16486da84188b10ecc4e3167eddc536902d`
 - 签名证书 SHA-256：
   `c01ad2d9afe3b7c8190634e036734d4bd6b8ce1b8a5b26bf103a740b4385b9c1`

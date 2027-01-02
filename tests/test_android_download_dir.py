@@ -117,6 +117,48 @@ class AndroidDownloadDirTest(unittest.TestCase):
         self.assertFalse(os.path.exists(
             os.path.join(self.app_files, 'download_dir_relocation.json')))
 
+    def test_library_rewrite_resolves_path_aliases(self):
+        alias_root = self.old_root + '-alias'
+        alias_dir = os.path.join(alias_root, '[JM100] Album')
+        alias_image = os.path.join(alias_dir, '00001.jpg')
+        store = os.path.join(self.app_files, 'alias-library.json')
+        with open(store, 'w', encoding='utf-8') as handle:
+            json.dump({
+                'version': 1,
+                'albums': {
+                    '100': {
+                        'id': '100',
+                        'paths': [alias_image],
+                        'export_files': [alias_image],
+                        'image_dirs': [alias_dir],
+                        'cover': alias_image,
+                    },
+                },
+            }, handle)
+        alias_key = os.path.normcase(os.path.abspath(alias_root))
+
+        def fake_realpath(value):
+            absolute = os.path.abspath(value)
+            key = os.path.normcase(absolute)
+            if key == alias_key or key.startswith(alias_key + os.sep):
+                relative = os.path.relpath(absolute, alias_root)
+                return os.path.join(self.old_root, relative)
+            return absolute
+
+        library = JmLibrary(self.old_root, store)
+        with mock.patch('core.jm_library.os.path.realpath',
+                        side_effect=fake_realpath):
+            library.set_download_root(
+                self.new_root, rewrite_from=self.old_root)
+
+        with open(store, 'r', encoding='utf-8') as handle:
+            entry = json.load(handle)['albums']['100']
+        expected_dir = os.path.join(self.new_root, '[JM100] Album')
+        expected_image = os.path.join(expected_dir, '00001.jpg')
+        self.assertEqual(entry['paths'], [expected_image])
+        self.assertEqual(entry['image_dirs'], [expected_dir])
+        self.assertEqual(entry['cover'], expected_image)
+
     def test_relocate_rejects_different_existing_file_without_touching_source(self):
         target_dir = os.path.join(self.new_root, '[JM100] Album')
         target_file = os.path.join(target_dir, '00001.jpg')
